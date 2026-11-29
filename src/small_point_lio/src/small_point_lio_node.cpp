@@ -21,7 +21,13 @@ namespace small_point_lio {
         std::string imu_topic = declare_parameter<std::string>("imu_topic");
         std::string lidar_type = declare_parameter<std::string>("lidar_type");
         std::string lidar_frame = declare_parameter<std::string>("lidar_frame");
+        std::string base_frame = declare_parameter<std::string>("base_frame", "base_link");
         bool save_pcd = declare_parameter<bool>("save_pcd");
+        // 仿真里 odom->baselink 由 rmu_gazebo_simulator/odom_to_tf.py 统一发布（带 zero_on_start
+        // 和 /initialpose 对齐），本节点再发一份会和它抢同一条 TF 边，两个值相差一个常量
+        // 安装俯仰角，tf2 在两者之间插值 -> odom 系反复倾斜 15°，地面点被抬到
+        // min_obstacle_height 之上，表现为“一动就把地面扫成障碍物”。仿真侧置 false。
+        bool publish_tf = declare_parameter<bool>("publish_tf", true);
         small_point_lio = std::make_unique<small_point_lio::SmallPointLio>(*this);
         odometry_publisher = create_publisher<nav_msgs::msg::Odometry>("/Odometry", 1000);
         pointcloud_publisher = create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 1000);
@@ -49,7 +55,7 @@ namespace small_point_lio {
                         RCLCPP_INFO(rclcpp::get_logger("small_point_lio"), "save pcd success");
                     }).detach();
                 });
-        small_point_lio->set_odometry_callback([this, lidar_frame](const common::Odometry &odometry) {
+        small_point_lio->set_odometry_callback([this, lidar_frame, base_frame, publish_tf](const common::Odometry &odometry) {
             last_odometry = odometry;
 
             builtin_interfaces::msg::Time time_msg;
@@ -59,12 +65,12 @@ namespace small_point_lio {
             geometry_msgs::msg::TransformStamped transform_stamped;
             transform_stamped.header.stamp = time_msg;
             transform_stamped.header.frame_id = "odom";
-            transform_stamped.child_frame_id = "base_link";
+            transform_stamped.child_frame_id = base_frame;
             geometry_msgs::msg::TransformStamped base_link_to_lidar_frame_transform;
             try {
-                base_link_to_lidar_frame_transform = tf_buffer->lookupTransform(lidar_frame, "base_link", time_msg);
+                base_link_to_lidar_frame_transform = tf_buffer->lookupTransform(lidar_frame, base_frame, time_msg);
             } catch (tf2::TransformException &ex) {
-                RCLCPP_ERROR(rclcpp::get_logger("small_point_lio"), "Failed to lookup transform from base_link to %s: %s", lidar_frame.c_str(), ex.what());
+                RCLCPP_ERROR(rclcpp::get_logger("small_point_lio"), "Failed to lookup transform from %s to %s: %s", base_frame.c_str(), lidar_frame.c_str(), ex.what());
                 return;
             }
             tf2::Transform tf_lidar_odom_to_lidar_frame;
@@ -72,13 +78,18 @@ namespace small_point_lio {
             tf_lidar_odom_to_lidar_frame.setRotation(tf2::Quaternion(odometry.orientation.x(), odometry.orientation.y(), odometry.orientation.z(), odometry.orientation.w()));
             tf2::Transform tf_base_link_to_lidar_frame;
             tf2::fromMsg(base_link_to_lidar_frame_transform.transform, tf_base_link_to_lidar_frame);
-            tf2::Transform tf_odom_to_base_link = tf_base_link_to_lidar_frame.inverse() * tf_lidar_odom_to_lidar_frame * tf_base_link_to_lidar_frame;
+            // lookupTransform(lidar, base) 得到的是 T_{lidar<-baselink}，
+            // LIO 输出的 odometry 是 T_{odom<-lidar}，所以正确合成是
+            //   T_{odom<-baselink} = T_{odom<-lidar} * T_{lidar<-baselink}
+            // 原来的 E^-1 * O * E 是相似变换，等于把整个 odom 系又转了一个安装俯仰角（15°），
+            // 地面点在 odom 里被抬高 d*sin(15°)（1 m 处就有 0.26 m），直接被代价地图标成障碍物。
+            tf2::Transform tf_odom_to_base_link = tf_lidar_odom_to_lidar_frame * tf_base_link_to_lidar_frame;
             transform_stamped.transform = tf2::toMsg(tf_odom_to_base_link);
 
             nav_msgs::msg::Odometry odometry_msg;
             odometry_msg.header.stamp = time_msg;
             odometry_msg.header.frame_id = "odom";
-            odometry_msg.child_frame_id = "base_link";
+            odometry_msg.child_frame_id = base_frame;
             odometry_msg.pose.pose.position.x = transform_stamped.transform.translation.x;
             odometry_msg.pose.pose.position.y = transform_stamped.transform.translation.y;
             odometry_msg.pose.pose.position.z = transform_stamped.transform.translation.z;
@@ -87,41 +98,40 @@ namespace small_point_lio {
             odometry_msg.pose.pose.orientation.z = transform_stamped.transform.rotation.z;
             odometry_msg.pose.pose.orientation.w = transform_stamped.transform.rotation.w;
 
-            // TODO it is lidar_odom->lidar_frame, we need to transform it to odom->base_link
-            // odometry_msg.twist.twist.linear.x = odometry.velocity.x();
-            // odometry_msg.twist.twist.linear.y = odometry.velocity.y();
-            // odometry_msg.twist.twist.linear.z = odometry.velocity.z();
-            // odometry_msg.twist.twist.angular.x = odometry.angular_velocity.x();
-            // odometry_msg.twist.twist.angular.y = odometry.angular_velocity.y();
-            // odometry_msg.twist.twist.angular.z = odometry.angular_velocity.z();
+            // twist 必须填：MPPI 用 /Odometry 的 twist 作为当前车速（setSpeed / ConstraintCritic），
+            // 全 0 会让控制器每个周期都以为车是静止的，高速下直接冲过目标点。
+            // ESKF 的 velocity 在 world(odom) 系、omg 在雷达/IMU 系，都要转到 baselink 系，
+            // 因为 nav_msgs/Odometry 的 twist 定义在 child_frame_id(=baselink) 下。
+            const tf2::Matrix3x3 R_odom_to_base = tf_odom_to_base_link.getBasis();
+            const tf2::Vector3 v_base = R_odom_to_base.transpose() *
+                                        tf2::Vector3(odometry.velocity.x(), odometry.velocity.y(), odometry.velocity.z());
+            // tf_base_link_to_lidar_frame 实际是 T_{lidar<-baselink}，取其逆转回 baselink
+            const tf2::Vector3 w_base = tf_base_link_to_lidar_frame.getBasis().transpose() *
+                                        tf2::Vector3(odometry.angular_velocity.x(), odometry.angular_velocity.y(),
+                                                     odometry.angular_velocity.z());
+            odometry_msg.twist.twist.linear.x = v_base.x();
+            odometry_msg.twist.twist.linear.y = v_base.y();
+            odometry_msg.twist.twist.linear.z = v_base.z();
+            odometry_msg.twist.twist.angular.x = w_base.x();
+            odometry_msg.twist.twist.angular.y = w_base.y();
+            odometry_msg.twist.twist.angular.z = w_base.z();
 
-            tf_broadcaster->sendTransform(transform_stamped);
+            if (publish_tf) {
+                tf_broadcaster->sendTransform(transform_stamped);
+            }
             odometry_publisher->publish(odometry_msg);
         });
-        small_point_lio->set_pointcloud_callback([this, save_pcd, lidar_frame](const std::vector<Eigen::Vector3f> &pointcloud) {
+        small_point_lio->set_pointcloud_callback([this, save_pcd, lidar_frame, base_frame](const std::vector<Eigen::Vector3f> &pointcloud) {
             if (pointcloud_publisher->get_subscription_count() > 0) {
                 builtin_interfaces::msg::Time time_msg;
                 time_msg.sec = std::floor(last_odometry.timestamp);
                 time_msg.nanosec = static_cast<uint32_t>((last_odometry.timestamp - time_msg.sec) * 1e9);
 
-                geometry_msgs::msg::TransformStamped lidar_frame_to_base_link_transform;
-                try {
-                    lidar_frame_to_base_link_transform = tf_buffer->lookupTransform("base_link", lidar_frame, time_msg);
-                } catch (tf2::TransformException &ex) {
-                    RCLCPP_ERROR(rclcpp::get_logger("small_point_lio"), "Failed to lookup transform from %s to base_link: %s", lidar_frame.c_str(), ex.what());
-                    return;
-                }
-                Eigen::Vector3f lidar_frame_to_base_link_T;
-                lidar_frame_to_base_link_T << static_cast<float>(lidar_frame_to_base_link_transform.transform.translation.x),
-                        static_cast<float>(lidar_frame_to_base_link_transform.transform.translation.y),
-                        static_cast<float>(lidar_frame_to_base_link_transform.transform.translation.z);
-                Eigen::Matrix3f lidar_frame_to_base_link_R =
-                        Eigen::Quaternionf(
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.w),
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.x),
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.y),
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.z))
-                                .toRotationMatrix();
+                // 回调传进来的点云已经是 world(odom) 系（small_point_lio.cpp 里
+                // R * p_imu + t），不能再乘一次 baselink<-lidar 外参：
+                // 原来那一乘等于把整张配准地图在 odom 里又转了 15° 安装俯仰角，
+                // GICP 拿它去配 rmul2027_walls.pcd，map->odom 就带着这 15° 俯仰，
+                // RViz 里场地是歪的、静态图层也跟着歪。
                 sensor_msgs::msg::PointCloud2 msg;
                 msg.header.stamp = time_msg;
                 msg.header.frame_id = "odom";
@@ -153,15 +163,13 @@ namespace small_point_lio {
                 msg.point_step = 16;
                 msg.row_step = msg.width * msg.point_step;
                 msg.data.resize(msg.row_step * msg.height);
-                Eigen::Vector3f transformed_point;
                 auto pointer = reinterpret_cast<float *>(msg.data.data());
                 for (const auto &point: pointcloud) {
-                    transformed_point = lidar_frame_to_base_link_R * point + lidar_frame_to_base_link_T;
-                    *pointer = transformed_point.x();
+                    *pointer = point.x();
                     ++pointer;
-                    *pointer = transformed_point.y();
+                    *pointer = point.y();
                     ++pointer;
-                    *pointer = transformed_point.z();
+                    *pointer = point.z();
                     ++pointer;
                     *pointer = 0;
                     ++pointer;

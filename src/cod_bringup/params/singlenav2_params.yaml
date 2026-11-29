@@ -1,9 +1,9 @@
 bt_navigator:
   ros__parameters:
-    use_sim_time: false
+    use_sim_time: true
     global_frame: map
-    robot_base_frame: base_link_fake
-    odom_topic: Odometry
+    robot_base_frame: baselink
+    odom_topic: /Odometry
     bt_loop_duration: 10
     timeout: 100
     wait_for_service_timeout: 1000
@@ -15,7 +15,11 @@ bt_navigator:
 controller_server:
   ros__parameters:
     publish_critics_stats: True
-    use_sim_time: False
+    use_sim_time: True
+    odom_topic: /Odometry
+    # 注意：MPPI 要求 1/controller_frequency <= model_dt（当前 0.02 => 至少 50Hz），
+    # 低于 50 会在 configure 阶段报 "Controller period more then model dt" 并让
+    # 整个 navigation lifecycle 起不来。
     controller_frequency: 50.0
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.001
@@ -36,37 +40,39 @@ controller_server:
     FollowPath:
       plugin: "goal_approach_controller::GoalApproachController"
       inner_plugin: "nav2_mppi_controller::MPPIController"
-      approach_distance: 2.5  #距目标时开始限速
-      approach_velocity: 0.2
-      direct_approach_distance: 2.0  #进入直接驱动模式的距离，绕过MPPI防止画弧
-      direct_approach_kp: 3.0  #直接驱动P控制增益
+      approach_distance: 1.2  #距目标时开始限速
+      approach_velocity: 1.2  #接近目标时的速度上限
+      direct_approach_distance: 0.8  #进入直接驱动模式的距离，避开长距离低速区
+      direct_approach_kp: 4.0  #直接驱动P控制增益
       time_steps: 80  #增加到80，预测时域4.8s，让MPPI能看到冲过目标的后果
       model_dt: 0.02  #稍微放大步长，配合time_steps延长预测时域
-      batch_size: 1500 #控制器的采样数。
+      batch_size: 1000 #控制器的采样数。
 
-      vx_std: 0.3 #增大采样多样性，让MPPI能采到更多减速/停止轨迹
-      vy_std: 0.3
-      wz_std: 0.2
+      vx_std: 0.45 #更高速度下扩大 MPC 采样范围
+      vy_std: 0.45
+      wz_std: 0.3
 
-      vx_max: 2.5
-      vy_max: 2.5
-      wz_max: 1.5
+      vx_max: 5.5
+      vy_max: 5.5
+      wz_max: 3.0
 
-      vx_min: -2.5
-      vy_min: -2.5
-      wz_min: -1.5
+      vx_min: -5.5
+      vy_min: -5.5
+      wz_min: -3.0
 
-      ax_max: 1.5 #加速度提高，高速时能快速响应
-      ay_max: 1.5
-      az_max: 1.0
+      ax_max: 4.5 #提高加速度以发挥更高巡航速度
+      ay_max: 4.5
+      az_max: 3.0
 
-      ax_min: -3.5 #关键：制动力必须对称，高速下刹得住
-      ay_min: -3.5
-      az_min: -3.0
+      ax_min: -6.5 #高速下保证足够的制动能力
+      ay_min: -6.5
+      az_min: -5.0
 
       iteration_count: 1
       prune_distance: 1.7 #高速下提前剪枝已通过的路径点
-      transform_tolerance: 0.1
+      # 仿真里 map->odom 由 GICP 发布，最慢时能断档到 0.3s（仿真时间），
+      # 0.1 太紧会直接判 "Transform data too old" 然后 abort 目标。
+      transform_tolerance: 1.0
       temperature: 0.25 #大幅降低：让 MPPI 更果断选最优轨迹，不在次优之间摇摆
       gamma: 0.015 #稍微提高正则化，减少激进抖动
       motion_model: "Omni" #控制器的运动模型。
@@ -132,14 +138,16 @@ local_costmap:
       update_frequency: 20.0
       publish_frequency: 20.0
       global_frame: odom
-      robot_base_frame: base_link_fake
-      use_sim_time: False
+      robot_base_frame: baselink
+      use_sim_time: True
+      transform_tolerance: 1.0   # 仿真慢，map->odom 会有断档，同 MPPI
       rolling_window: true
-      width: 10 
+      width: 10
       height: 10
       resolution: 0.05
-      robot_radius: 0.1
-      footprint: "[ [0.1, 0.1], [0.1, -0.1], [-0.1, -0.1], [-0.1, 0.1] ]"
+      robot_radius: 0.31
+      # cod27 车体碰撞盒；footprint 同时用于清除自车点
+      footprint: "[ [0.28, 0.26], [0.28, -0.32], [-0.28, -0.32], [-0.28, 0.26] ]"
       plugins: ["static_layer","stvl_voxel_layer","inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
@@ -147,7 +155,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0 #关键修正！原0.3衰减太慢，整个膨胀区代价都极高，MPPI没有梯度可用。5.0让代价快速衰减，形成清晰的"远离障碍物"梯度
-        inflation_radius: 0.55 #加大膨胀半径，高速下需要更早看到障碍物
+        inflation_radius: 0.35 #加大膨胀半径，高速下需要更早看到障碍物
       stvl_voxel_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
         enabled: true
@@ -163,7 +171,7 @@ local_costmap:
         obstacle_range: 3.0    #meters
         origin_z: 0.0    #meters
         publish_voxel_map: false   # default off
-        transform_tolerance: 0.2    # seconds
+        transform_tolerance: 1.0    # seconds（仿真 RTF≈0.1，0.2 会频繁丢观测）
         mapping_mode: false  # default off, saves map not for navigation
         map_save_duration: 60.0     #default 60s, how often to autosave
         observation_sources: livox_source realsense_source
@@ -173,11 +181,9 @@ local_costmap:
           transport_type: "raw"        #default raw -No compression-, Options: zlib, draco, zstd
           marking: true
           clearing: true
-
           obstacle_range: 8.0
           raytrace_range: 9.0
-
-          min_obstacle_height: 0.15     #default 0, meters
+          min_obstacle_height: 0.12    #default 0, meters
           max_obstacle_height: 1.0     #defaule 3, meters
           expected_update_rate: 0.0    #default 0, if not updating at this rate at least, remove from buffer
           observation_persistence: 0.0 #default 0, use all measurements taken during now-value, 0=latest
@@ -198,9 +204,9 @@ local_costmap:
           clearing: true
           obstacle_range: 3.0          #meters, 424x240低分辨率有效探测距离
           raytrace_range: 3.5          #meters, 清除射线范围略大于obstacle_range
-          min_z: 0.15                  #meters, 过滤地面
+          min_z: 0.03                  #meters, 过滤地面
           max_z: 3.5                   #meters, 低分辨率超过3.5m精度差
-          min_obstacle_height: 0.18    #meters, 最低障碍物高度
+          min_obstacle_height: 0.03    #meters, 最低障碍物高度
           max_obstacle_height: 1.5     #meters, 哨兵高度以上不关心
           #expected_update_rate: 15.0    #相机掉线时及时告警
           clear_after_reading: true    #高频输入及时清除缓冲
@@ -222,11 +228,13 @@ global_costmap:
       update_frequency: 20.0
       publish_frequency: 20.0
       global_frame: map
-      robot_base_frame: base_link_fake
+      robot_base_frame: baselink
       rolling_window: true
-      use_sim_time: False
-      robot_radius: 0.1
-      footprint: "[ [0.1, 0.1], [0.1, -0.1], [-0.1, -0.1], [-0.1, 0.1] ]"
+      use_sim_time: True
+      transform_tolerance: 1.0   # 仿真慢，map->odom 会有断档，同 MPPI
+      robot_radius: 0.31
+      # cod27 车体碰撞盒；footprint 同时用于清除自车点
+      footprint: "[ [0.28, 0.26], [0.28, -0.32], [-0.28, -0.32], [-0.28, 0.26] ]"
       resolution: 0.04
       track_unknown_space: true
       plugins: ["static_layer","stvl_voxel_layer","inflation_layer"]
@@ -237,7 +245,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0 #与local_costmap一致
-        inflation_radius: 0.75
+        inflation_radius: 0.55
       stvl_voxel_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
         enabled: true
@@ -253,7 +261,7 @@ global_costmap:
         obstacle_range: 3.0    #meters
         origin_z: 0.0    #meters
         publish_voxel_map: false   # default off
-        transform_tolerance: 0.2    # seconds
+        transform_tolerance: 1.0    # seconds（仿真 RTF≈0.1，0.2 会频繁丢观测）
         mapping_mode: false  # default off, saves map not for navigation
         map_save_duration: 60.0     #default 60s, how often to autosave
         observation_sources: livox_source realsense_source
@@ -267,7 +275,10 @@ global_costmap:
           obstacle_range: 8.0
           raytrace_range: 9.0
 
-          min_obstacle_height: 0.15     #default 0, meters
+          # 仿真 mid360 是俯视/侧倾安装，光束会把地面回波打到 z≈0 处；
+          # 而 odom 只要有几厘米 z 误差，地面点就会全部越过 0.03 的阈值被判成障碍物，
+          # 表现就是空地里一片片点、墙外一圈青色。抬高到 0.12 m 滤掉地面。
+          min_obstacle_height: 0.12     #default 0, meters
           max_obstacle_height: 1.0     #defaule 3, meters
           expected_update_rate: 0.0    #default 0, if not updating at this rate at least, remove from buffer
           observation_persistence: 0.0 #default 0, use all measurements taken during now-value, 0=latest
@@ -288,9 +299,9 @@ global_costmap:
           clearing: true
           obstacle_range: 3.0
           raytrace_range: 3.5
-          min_z: 0.15
+          min_z: 0.03
           max_z: 3.5
-          min_obstacle_height: 0.18
+          min_obstacle_height: 0.03
           max_obstacle_height: 1.5
           #expected_update_rate: 15.0    #相机掉线时及时告警
           clear_after_reading: true
@@ -305,14 +316,14 @@ global_costmap:
 
 map_server:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: True
     # Overridden in launch by the "map" launch configuration or provided default value.
     # To use in yaml, remove the default "map" value in the tb3_simulation_launch.py file & provide full path to map below.
-    yaml_filename: "/home/cod-sentry/dyx_ws/cod-sentry/src/cod_bringup/maps/rmul2026.yaml"
+    yaml_filename: "/home/daiyuxin/cod_nav/src/cod_bringup/maps/rmul2027.yaml"
 
 map_saver:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: True
     save_map_timeout: 5.0
     free_thresh_default: 0.25
     occupied_thresh_default: 0.65
@@ -320,7 +331,7 @@ map_saver:
 
 planner_server:
   ros__parameters:
-    use_sim_time: false
+    use_sim_time: true
     expected_planner_frequency: 10.0
     planner_plugins: ["GridBased"]
     GridBased:
@@ -359,8 +370,8 @@ smoother_server:
   ros__parameters:
     costmap_topic: global_costmap/costmap_raw
     footprint_topic: global_costmap/published_footprint
-    robot_base_frame: base_link_fake
-    transform_tolerance: 0.1
+    robot_base_frame: baselink
+    transform_tolerance: 1.0
     smoother_plugins: ["savitzky_golay_smoother"]
     savitzky_golay_smoother:
       plugin: "nav2_smoother::SavitzkyGolaySmoother"
@@ -372,7 +383,7 @@ smoother_server:
 
 behavior_server:
   ros__parameters:
-    use_sim_time: false
+    use_sim_time: true
     local_costmap_topic: local_costmap/costmap_raw
     global_costmap_topic: global_costmap/costmap_raw
     local_footprint_topic: local_costmap/published_footprint
@@ -391,8 +402,8 @@ behavior_server:
         plugin: "nav2_behaviors::AssistedTeleop"
     local_frame: odom
     global_frame: map
-    robot_base_frame: base_link_fake
-    transform_tolerance: 0.1
+    robot_base_frame: baselink
+    transform_tolerance: 1.0
     simulate_ahead_time: 2.0
     max_rotational_vel: 1.0
     min_rotational_vel: 0.4
@@ -406,11 +417,11 @@ behavior_server:
 
 robot_state_publisher:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: True
 
 waypoint_follower:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: True
     loop_rate: 20
     stop_on_failure: false
     waypoint_task_executor_plugins: ["wait_at_waypoint"]
@@ -421,14 +432,17 @@ waypoint_follower:
 
 velocity_smoother:
   ros__parameters:
+    use_sim_time: true  # RewrittenYaml 只会替换已存在的键，缺了它 launch 传参无效
     smoothing_frequency: 30.0
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [2.5, 2.5, 2.5] #与 MPPI 限速一致，不再截断高速输出
-    min_velocity: [-2.5, -2.5, -2.5]
-    deadband_velocity: [0.05, 0.05, 0.05]
+    max_velocity: [5.5, 5.5, 3.0] #与 MPPI 限速一致，不再截断高速输出
+    min_velocity: [-5.5, -5.5, -3.0]
+    # 死区必须小于 MPPI 第一步能给出的最大速度 model_dt*ax_max = 0.02*4.5 = 0.09，
+    # 否则车从静止起步时输出一直被清零，形成永久死锁。
+    deadband_velocity: [0.01, 0.01, 0.01]
     velocity_timeout: 1.0
-    max_accel: [2.5, 2.5, 1.5] #与 MPPI 加速度一致
-    max_decel: [-3.5, -3.5, -3.0] #与 MPPI 制动一致
-    odom_topic: "Odometry"
+    max_accel: [4.5, 4.5, 3.0] #与 MPPI 加速度一致
+    max_decel: [-6.5, -6.5, -5.0] #与 MPPI 制动一致
+    odom_topic: "/Odometry"
     odom_duration: 0.1

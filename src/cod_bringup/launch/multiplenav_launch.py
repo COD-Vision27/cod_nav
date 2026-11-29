@@ -17,7 +17,7 @@ def generate_launch_description():
 
     # 声明启动参数
     declare_use_sim_time = DeclareLaunchArgument(
-        'use_sim_time', default_value='false',
+        'use_sim_time', default_value='true',
         description='Use simulation (Gazebo) clock if true')
     declare_slam_params_file = DeclareLaunchArgument(
         'slam_params_file', default_value=os.path.join(bring_up_dir,'params','mapper_params_online_async.yaml')
@@ -32,7 +32,7 @@ def generate_launch_description():
     # 定义节点和包含的launch文件
     load_nodes = GroupAction(
         actions=[
-            Node(
+                Node(
                 package='cpp_lidar_filter',
                 executable='lidar_filter_node',
                 name='my_lidar_filter',
@@ -40,9 +40,9 @@ def generate_launch_description():
                 parameters=[{
                     'input_topic': '/livox/lidar',
                     'output_topic': '/livox/lidar_filtered',
-                    'min_x': -0.2, 'max_x': 0.2,
-                    'min_y': -0.2, 'max_y': 0.4,
-                    'min_z': -0.1, 'max_z': 0.2,
+                    'min_x': -0.595, 'max_x': 0.068,
+                    'min_y': -0.020, 'max_y': 0.600,
+                    'min_z': -0.350, 'max_z': 0.073,
                     'negative': True,   # 挖掉车身
                     'leaf_size': 0.05   # 降采样
                 }]
@@ -59,60 +59,44 @@ def generate_launch_description():
                                 "config",
                                 "mid360.yaml",
                             ]
-                        )
-                    ],
-            ),
-            Node(
-                    package="small_gicp_relocalization",
-                    executable="small_gicp_relocalization_node",
-                    namespace="",
-                    output="screen",
-                    remappings=remappings,
-                    parameters=[
-                        {
-                               "num_threads": 4,
-                               "num_neighbors": 10,
-                               "global_leaf_size": 0.25,
-                               "registered_leaf_size": 0.25,
-                               "max_dist_sq": 1.0,
-                               "map_frame": "map",
-                               "odom_frame": "odom",
-                               "base_frame": "",
-                               "lidar_frame": "",
-                               "prior_pcd_file": "",
-                               "input_cloud_topic": "cloud_registered",
-                        }
+                        ),
+                        {'publish_tf': False},
                     ],
             ),
             Node(
                 package='pointcloud_to_laserscan', executable='pointcloud_to_laserscan_node',
-                remappings=[('cloud_in',  '/livox/lidar'),
+                remappings=[('cloud_in',  '/livox/lidar_filtered'),
                             ('scan', '/scan')],
                 parameters=[{
-                    'target_frame': 'base_link',
+                    'target_frame': 'baselink',
                     'transform_tolerance': 0.5,
-                    'min_height': 0.1,
+                    'min_height': 0.03,
                     'max_height': 1.00,
                     'angle_min': -3.1416,  # -M_PI/2
                     'angle_max': 3.1416,  # M_PI/2
                     'angle_increment': 0.0087,  # M_PI/360.0
                     'scan_time': 0.3333,
-                    'range_min': 0.5,
+                    'range_min': 0.8,  # 覆盖车体最远角，避免本体回波进入 /scan
                     'range_max': 20.0,
                     'use_inf': True,
                     'inf_epsilon': 1.0
                 }],
                 name='pointcloud_to_laserscan'
             ),
-            Node(
-                package='slam_toolbox',
-                executable='async_slam_toolbox_node',
-                name='slam_toolbox',
-                output='screen',
-                parameters=[
-                    slam_params_file,
-                    {'use_sim_time': use_sim_time}
-                ],
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    os.path.join(
+                        get_package_share_directory('slam_toolbox'),
+                        'launch',
+                        'online_async_launch.py'
+                    )
+                ),
+                launch_arguments={
+                    'slam_params_file': slam_params_file,
+                    'use_sim_time': use_sim_time,
+                    'autostart': 'true',
+                    'use_lifecycle_manager': 'false'
+                }.items()
             ),
             # Node(
             #     package="tf2_ros",
@@ -136,31 +120,31 @@ def generate_launch_description():
             #         "odom",
             #     ],
             # ),
-            Node(
-                package="fake_vel_transform",
-                executable="fake_vel_transform_node",
-                output="screen",
-                parameters=[{"use_sim_time": use_sim_time}],
-            ),
+            # Node(
+            #     package="fake_vel_transform",
+            #     executable="fake_vel_transform_node",
+            #     output="screen",
+            #     parameters=[{"use_sim_time": use_sim_time}],
+            # ),
             Node(
                 package="cod_serial_ul26",
                 executable="cod_serial",
                 output="screen",
                 parameters=[{"use_sim_time": use_sim_time}],
             ),
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    os.path.join(get_package_share_directory('realsense2_camera'),'launch','rs_launch.py')
-                ),
-                launch_arguments={
-                    'depth_module.depth_profile': '1280x720x30',
-                    'pointcloud.enable': 'true'
-                }.items()
-            ),
+            # IncludeLaunchDescription(
+            #     PythonLaunchDescriptionSource(
+            #         os.path.join(get_package_share_directory('realsense2_camera'),'launch','rs_launch.py')
+            #     ),
+            #     launch_arguments={
+            #         'depth_module.depth_profile': '1280x720x30',
+            #         'pointcloud.enable': 'true'
+            #     }.items()
+            # ),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(bring_up_dir,'launch','navigation_launch.py')),
                 launch_arguments={
-                                  'use_sim_time': "false",
+                                  'use_sim_time': "true",
                                   'autostart': "true",
                                   'params_file': nav2_params_file,
                                   'use_composition': 'False',

@@ -67,48 +67,33 @@ namespace small_point_lio {
     inline __attribute__((always_inline)) void SmallIVox::get_closest_point(const Eigen::Vector3f &pt, std::vector<Eigen::Vector3f> &closest_pt, size_t max_num) {
         closest_pt.clear();
         Eigen::Matrix<uint16_t, 3, 1> key = get_position_index(pt);
-        uint64_t hash_key = hash_position_index(key);
-        ankerl::unordered_dense::map<uint64_t, std::list<Eigen::Vector3f>::iterator>::iterator iter;
-        {
-            iter = grids_map.find(hash_key);
-            if (iter != grids_map.end()) {
-                closest_pt.push_back(*iter->second);
-            }
-        }
-        {
-            iter = grids_map.find((hash_key & 0xFFFFFFFFFFFF0000) | ((hash_key + 1L) & 0x000000000000FFFF));
-            if (iter != grids_map.end()) {
-                closest_pt.push_back(*iter->second);
-            }
-        }
-        {
-            iter = grids_map.find((hash_key & 0xFFFFFFFFFFFF0000) | ((hash_key - 1L) & 0x000000000000FFFF));
-            if (iter != grids_map.end()) {
-                closest_pt.push_back(*iter->second);
-            }
-        }
-        {
-            iter = grids_map.find((hash_key & 0xFFFFFFFF0000FFFF) | ((hash_key + (1L << 16)) & 0x00000000FFFF0000));
-            if (iter != grids_map.end()) {
-                closest_pt.push_back(*iter->second);
-            }
-        }
-        {
-            iter = grids_map.find((hash_key & 0xFFFFFFFF0000FFFF) | ((hash_key - (1L << 16)) & 0x00000000FFFF0000));
-            if (iter != grids_map.end()) {
-                closest_pt.push_back(*iter->second);
-            }
-        }
-        {
-            iter = grids_map.find((hash_key & 0xFFFF0000FFFFFFFF) | ((hash_key + (1L << 32)) & 0x0000FFFF00000000));
-            if (iter != grids_map.end()) {
-                closest_pt.push_back(*iter->second);
-            }
-        }
-        {
-            iter = grids_map.find((hash_key & 0xFFFF0000FFFFFFFF) | ((hash_key - (1L << 32)) & 0x0000FFFF00000000));
-            if (iter != grids_map.end()) {
-                closest_pt.push_back(*iter->second);
+        // 原实现只查「中心 + 6 个面邻居」共 7 个体素，而 add_point 每个体素只保留
+        // 一个点，所以候选近邻上限就是 7；h_point 又要求 nearest_points.size()
+        // 恰好等于 NUM_MATCH_POINTS(5) 才算有效量测 —— 7 个里必须有 5 个被占据。
+        // 点在平面上时这 7 个格子最多只有「中心 + 4 个同面邻居」被占据，正好卡在
+        // 门槛上，地图稍微稀一点就整条量测判废。
+        // 实测（/tmp/lio_diag.log）：gz 里 11894 次点更新有 10831 次(91%) 因为
+        // 「近邻不足」被丢弃，accepted 只有 956 次。激光通道几乎不约束滤波器，
+        // 而 h_imu 只观测 acceleration 状态、从不观测 rotation，姿态就只剩陀螺积分
+        // （gz 的 IMU 角速度恒为 0）——roll/pitch 变成无恢复力的随机游走，
+        // 几度的姿态误差就把重力漏成 g*sin(theta) 的水平加速度
+        // （实测 roll 漂 6.7° -> world_acc_y = 1.08 ≈ 9.8*sin(6.7°)），速度积分到 30 m/s。
+        //
+        // 改成完整的 3x3x3 = 27 邻域，候选上限从 7 提到 27，后面仍然按距离取最近的
+        // max_num 个，语义不变，只是不再动不动就凑不够 5 个近邻。
+        // uint16_t 的加减天然按 65536 取模，和原来的位运算包装行为一致。
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    const Eigen::Matrix<uint16_t, 3, 1> neighbour(
+                            static_cast<uint16_t>(key[0] + dx),
+                            static_cast<uint16_t>(key[1] + dy),
+                            static_cast<uint16_t>(key[2] + dz));
+                    const auto iter = grids_map.find(hash_position_index(neighbour));
+                    if (iter != grids_map.end()) {
+                        closest_pt.push_back(*iter->second);
+                    }
+                }
             }
         }
         if (closest_pt.size() > max_num) [[likely]] {

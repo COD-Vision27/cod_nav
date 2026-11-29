@@ -15,6 +15,7 @@
 #include "small_gicp_relocalization/small_gicp_relocalization.hpp"
 
 #include "pcl/common/transforms.h"
+#include "pcl/filters/filter.h"
 #include "pcl_conversions/pcl_conversions.h"
 #include "small_gicp/pcl/pcl_registration.hpp"
 #include "small_gicp/util/downsampling_omp.hpp"
@@ -39,6 +40,8 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->declare_parameter("robot_base_frame", "");
   this->declare_parameter("lidar_frame", "");
   this->declare_parameter("prior_pcd_file", "");
+  this->declare_parameter("prior_in_map_frame", true);
+  this->declare_parameter("freeze_after_first_convergence", true);
   this->declare_parameter("init_pose", std::vector<double>{0., 0., 0., 0., 0., 0.});
   this->declare_parameter("input_cloud_topic", "registered_scan");
 
@@ -53,6 +56,8 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->get_parameter("robot_base_frame", robot_base_frame_);
   this->get_parameter("lidar_frame", lidar_frame_);
   this->get_parameter("prior_pcd_file", prior_pcd_file_);
+  this->get_parameter("prior_in_map_frame", prior_in_map_frame_);
+  this->get_parameter("freeze_after_first_convergence", freeze_after_first_convergence_);
   this->get_parameter("init_pose", init_pose_);
   this->get_parameter("input_cloud_topic", input_cloud_topic_);
 
@@ -114,6 +119,15 @@ void SmallGicpRelocalizationNode::loadGlobalMap(const std::string & file_name)
   }
   RCLCPP_INFO(this->get_logger(), "Loaded global map with %zu points", global_map_->points.size());
 
+  if (prior_in_map_frame_) {
+    // Prior PCD is already expressed in the map/odom frame (e.g. generated with
+    // pgm_to_pcd.sh), so no frame conversion is needed.
+    RCLCPP_INFO(
+      this->get_logger(),
+      "Prior cloud is in map frame; skipping base<->lidar pre-transform");
+    return;
+  }
+
   // NOTE: Transform global pcd_map (based on `lidar_odom` frame) to the `odom` frame
   Eigen::Affine3d odom_to_lidar_odom;
   while (true) {
@@ -142,13 +156,55 @@ void SmallGicpRelocalizationNode::registeredPcdCallback(
 
   pcl::PointCloud<pcl::PointXYZ>::Ptr scan(new pcl::PointCloud<pcl::PointXYZ>());
   pcl::fromROSMsg(*msg, *scan);
-  *accumulated_cloud_ += *scan;
+
+  // 仿真/驱动的无回波点可能是 NaN/Inf。small_gicp 降采样时它们会被转成
+  // INT_MIN 体素坐标，触发 "voxel coord is out of range" 刷屏，先剔除。
+  std::vector<int> valid_indices;
+  pcl::removeNaNFromPointCloud(*scan, *scan, valid_indices);
+
+  // 关键：把每帧点云按 TF 变换到 odom 系再累加。
+  // 上游实现默认输入是 LIO 已经配准到 odom 系的 registered_scan；
+  // 这里直接接原始雷达话题（且仿真 mid360 有 45° 安装倾角），
+  // 不转换的话源点云和地图不在同一坐标系，GICP 永远不收敛。
+  if (msg->header.frame_id.empty()) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 2000, "Scan has empty frame_id, dropping");
+    return;
+  }
+
+  Eigen::Affine3d odom_to_scan;
+  try {
+    auto tf_stamped = tf_buffer_->lookupTransform(
+      odom_frame_, msg->header.frame_id, last_scan_time_,
+      rclcpp::Duration::from_seconds(0.1));
+    odom_to_scan = tf2::transformToEigen(tf_stamped.transform);
+  } catch (const tf2::TransformException & ex) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 2000,
+      "Could not transform scan from %s to %s: %s", msg->header.frame_id.c_str(),
+      odom_frame_.c_str(), ex.what());
+    return;
+  }
+
+  pcl::PointCloud<pcl::PointXYZ>::Ptr scan_odom(new pcl::PointCloud<pcl::PointXYZ>());
+  pcl::transformPointCloud(*scan, *scan_odom, odom_to_scan);
+  *accumulated_cloud_ += *scan_odom;
 }
 
 void SmallGicpRelocalizationNode::performRegistration()
 {
   if (accumulated_cloud_->empty()) {
     RCLCPP_WARN(this->get_logger(), "No accumulated points to process.");
+    return;
+  }
+
+  if (frozen_) {
+    // odom 是 LIO 初始帧定义出来的固定坐标系，map->odom 理论上就该是常量。
+    // 而 2 维拉伸先验 + 近似单帧点云在这块只有四周墙的场地上严重欠约束，
+    // 2Hz 持续重估会顺着墙的切向一点点滑走：实测 30 s 内从 (-4.51, 2.53)
+    // 连续小步滑到 (-4.06, 5.21)，每一步都没超过 0.5 m，跳变门限拦不住。
+    // 所以首次收敛后锁定，需要重新定位时发 /initialpose 即可解锁。
+    accumulated_cloud_->clear();
     return;
   }
 
@@ -167,12 +223,45 @@ void SmallGicpRelocalizationNode::performRegistration()
 
   register_->reduction.num_threads = num_threads_;
   register_->rejector.max_dist_sq = max_dist_sq_;
-  register_->optimizer.max_iterations = 10;
+  // 10 次迭代在高密度点云/大初始误差下经常跑不完，导致每帧都报 not converged
+  // 且 previous_result_t_ 永不更新（死锁）。放宽到 30 次。
+  register_->optimizer.max_iterations = 30;
 
   auto result = register_->align(*target_, *source_, *target_tree_, previous_result_t_);
 
   if (result.converged) {
+    // map->odom 只应该随 LIO 漂移缓慢变化，但单帧点云 + 2D 拉伸先验在运动中
+    // 很容易锁到错误的局部极小值：实测出现过从正确解一步跳到 4.6 m 外
+    // （y=7.1，已经跑到地图外面）和 z 跳到 0.99 的情况。
+    // 单次跳变超过门限就认为这次配准不可信，保持上一帧的变换继续用。
+    constexpr double kMaxTranslationJump = 0.5;  // m
+    constexpr double kMaxRotationJump = 0.35;    // rad
+    const Eigen::Isometry3d delta = previous_result_t_.inverse() * result.T_target_source;
+    const double translation_jump = delta.translation().norm();
+    const double rotation_jump = Eigen::AngleAxisd(delta.linear()).angle();
+    if (translation_jump > kMaxTranslationJump || rotation_jump > kMaxRotationJump) {
+      RCLCPP_WARN(
+        this->get_logger(),
+        "GICP jumped too far (dxyz=%.2f m, dtheta=%.2f rad), rejected; keeping previous map->odom",
+        translation_jump, rotation_jump);
+      accumulated_cloud_->clear();
+      return;
+    }
+
     result_t_ = previous_result_t_ = result.T_target_source;
+    if (freeze_after_first_convergence_) {
+      frozen_ = true;
+      RCLCPP_INFO(
+        this->get_logger(),
+        "map->odom locked after first convergence; send /initialpose to re-localize");
+    }
+    // 收敛时打印 map->odom，方便和 /tf 对照、判断地图是否对齐。
+    const Eigen::Matrix3d R = result_t_.rotation();
+    RCLCPP_INFO_THROTTLE(
+      this->get_logger(), *this->get_clock(), 2000,
+      "GICP converged: map->odom xyz=(%.3f, %.3f, %.3f) rpy=(%.3f, %.3f, %.3f)",
+      result_t_.translation().x(), result_t_.translation().y(), result_t_.translation().z(),
+      std::atan2(R(2, 1), R(2, 2)), std::asin(-R(2, 0)), std::atan2(R(1, 0), R(0, 0)));
   } else {
     RCLCPP_WARN(this->get_logger(), "GICP did not converge.");
   }
@@ -187,8 +276,9 @@ void SmallGicpRelocalizationNode::publishTransform()
   }
 
   geometry_msgs::msg::TransformStamped transform_stamped;
-  // `+ 0.1` means transform into future. according to https://robotics.stackexchange.com/a/96615
-  transform_stamped.header.stamp = last_scan_time_ + rclcpp::Duration::from_seconds(0.1);
+  // 用当前时间而不是点云时间戳：点云经 Gazebo/bridge 到节点通常有几百 ms 延迟，
+  // 若用 last_scan_time_ 打时间戳，nav2 会判定 "Transform data too old" 并中止导航。
+  transform_stamped.header.stamp = this->now();
   transform_stamped.header.frame_id = map_frame_;
   transform_stamped.child_frame_id = odom_frame_;
 
@@ -228,6 +318,8 @@ void SmallGicpRelocalizationNode::initialPoseCallback(
     Eigen::Isometry3d map_to_odom = map_to_robot_base * robot_base_to_odom;
 
     previous_result_t_ = result_t_ = map_to_odom;
+    // 手动给了初始位姿，解锁一次让 GICP 精配准，收敛后重新锁定。
+    frozen_ = false;
   } catch (tf2::TransformException & ex) {
     RCLCPP_WARN(
       this->get_logger(), "Could not transform initial pose from %s to %s: %s",

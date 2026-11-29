@@ -18,7 +18,7 @@ def generate_launch_description():
     fast_lio_config_file = 'mid360.yaml'
     # 声明启动参数
     declare_use_sim_time = DeclareLaunchArgument(
-        'use_sim_time', default_value='false',
+        'use_sim_time', default_value='true',
         description='Use simulation (Gazebo) clock if true')
     declare_slam_params_file = DeclareLaunchArgument(
         'slam_params_file', default_value=os.path.join(bring_up_dir,'params','mapper_params_async.yaml')
@@ -41,9 +41,9 @@ def generate_launch_description():
                 parameters=[{
                     'input_topic': '/livox/lidar',
                     'output_topic': '/livox/lidar_filtered',
-                    'min_x': -0.2, 'max_x': 0.2,
-                    'min_y': -0.2, 'max_y': 0.4,
-                    'min_z': -0.1, 'max_z': 0.2,
+                    'min_x': -0.595, 'max_x': 0.068,
+                    'min_y': -0.020, 'max_y': 0.600,
+                    'min_z': -0.350, 'max_z': 0.073,
                     'negative': True,   # 挖掉车身
                     'leaf_size': 0.05   # 降采样
                 }]
@@ -60,7 +60,8 @@ def generate_launch_description():
                                 "config",
                                 "mid360.yaml",
                             ]
-                        )
+                        ),
+                        {'publish_tf': False},
                     ],
             ),
             Node(
@@ -70,17 +71,18 @@ def generate_launch_description():
                     output="screen",
                     parameters=[
                         {
+                               "use_sim_time": True,
                                "num_threads": 4,
                                "num_neighbors": 10,
                                "global_leaf_size": 0.25,
                                "registered_leaf_size": 0.25,
-                               "max_dist_sq": 1.0,
+                               "max_dist_sq": 0.25,
                                "map_frame": "map",
                                "odom_frame": "odom",
-                               "base_frame": "",
-                               "lidar_frame": "",
-                               "prior_pcd_file": "",
-                               "input_cloud_topic": "cloud_registered",
+                               "base_frame": "baselink",
+                               "lidar_frame": "mid360",
+                               "prior_pcd_file": "/home/daiyuxin/cod_nav/src/cod_bringup/maps/rmul2027_walls.pcd",
+                               "input_cloud_topic": "/cloud_registered",
                         }
                     ],
             ),
@@ -91,7 +93,7 @@ def generate_launch_description():
             #     name="map_to_odom",
             #     arguments=[
             #         "--x",
-            #         "0.0",
+            #         "0.30",
             #         "--y",
             #         "0.0",
             #         "--z",
@@ -101,19 +103,19 @@ def generate_launch_description():
             #         "--pitch",
             #         "0.0",
             #         "--yaw",
-            #         "-0.5",
+            #         "0.0",
             #         "--frame-id",
             #         "map",
             #         "--child-frame-id",
             #         "odom",
             #     ],
             # ),
-            Node(
-                package="fake_vel_transform",
-                executable="fake_vel_transform_node",
-                output="screen",
-                parameters=[{"use_sim_time": use_sim_time}],
-            ),
+            # Node(
+            #     package="fake_vel_transform",
+            #     executable="fake_vel_transform_node",
+            #     output="screen",
+            #     parameters=[{"use_sim_time": use_sim_time}],
+            # ),
             Node(
                 package="cod_serial_ul26",
                 executable="cod_serial",
@@ -141,7 +143,7 @@ def generate_launch_description():
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(bring_up_dir,'launch','navigation_launch.py')),
                 launch_arguments={
-                                  'use_sim_time': "false",
+                                  'use_sim_time': "true",
                                   'autostart': "true",
                                   'params_file': nav2_params_file,
                                   'use_composition': 'False',
@@ -151,7 +153,8 @@ def generate_launch_description():
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(bring_up_dir,'launch','localization_launch.py')),
                 launch_arguments={
-                                  'use_sim_time': "false",
+                                  'map': os.path.join(bring_up_dir,'maps','rmul2027.yaml'),
+                                  'use_sim_time': "true",
                                   'autostart': "true",
                                   'params_file': nav2_params_file,
                                   'use_composition': 'False',

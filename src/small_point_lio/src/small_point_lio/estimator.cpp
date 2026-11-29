@@ -50,6 +50,7 @@ namespace small_point_lio {
         point_odom_frame = (kf.x.rotation * point_imu_frame + kf.x.position).cast<float>();
         ivox->get_closest_point(point_odom_frame, nearest_points, NUM_MATCH_POINTS);
         if (nearest_points.size() != NUM_MATCH_POINTS) {
+            reject_stats.no_neighbours++;
             return;
         }
         // estimate plane
@@ -81,11 +82,13 @@ namespace small_point_lio {
         for (int j = 0; j < NUM_MATCH_POINTS; j++) {
             float point_distanace = std::abs(normal.dot(nearest_points[j]) + d);
             if (point_distanace > parameters->plane_threshold) {
+                reject_stats.not_planar++;
                 return;
             }
         }
         float point_distanace = normal.dot(point_odom_frame) + d;
         if (point_lidar_frame.norm() <= parameters->match_sqaured * point_distanace * point_distanace) {
+            reject_stats.degenerate++;
             return;
         }
         // calculate residual and jacobian matrix
@@ -105,6 +108,7 @@ namespace small_point_lio {
         }
         measurement_result.z = -point_distanace;
         measurement_result.valid = true;
+        reject_stats.accepted++;
     }
 
     void Estimator::h_imu(const state &s, imu_measurement_result &measurement_result) {
@@ -114,12 +118,20 @@ namespace small_point_lio {
         measurement_result.imu_meas_omg_cov = static_cast<state::value_type>(parameters->imu_meas_omg_cov);
         measurement_result.imu_meas_acc_cov = static_cast<state::value_type>(parameters->imu_meas_acc_cov);
         if (parameters->check_satu) {
+            // 除了逐轴阈值，再加一条「模长」判据：gz 仿真里机器人静止时，接触抖动会让
+            // IMU 的 |a| 在 11~17 m/s² 之间跳（静止时物理上只可能是 9.8 左右），
+            // 逐轴阈值 30 完全拦不住。这种样本会被滤波器当成真实加速度��收，
+            // 顺着 acceleration 状态把速度积起来——实测原地不动、3 s 仿真时间位置跑掉 10 m。
+            // 模长明显不对时把三轴加速度全部判为饱和（只保留陀螺更新），
+            // 加速度状态维持上一次可信的值，速度就不会被推走。
+            const bool acc_norm_rejected =
+                    std::abs(linear_acceleration.norm() - parameters->gravity.norm()) > parameters->acc_norm_tolerance;
             for (int i = 0; i < 3; i++) {
                 if (std::abs(angular_velocity(i)) >= parameters->satu_gyro) {
                     measurement_result.satu_check[i] = true;
                     measurement_result.z(i) = 0.0;
                 }
-                if (std::abs(linear_acceleration(i)) >= parameters->satu_acc) {
+                if (acc_norm_rejected || std::abs(linear_acceleration(i)) >= parameters->satu_acc) {
                     measurement_result.satu_check[i + 3] = true;
                     measurement_result.z(i + 3) = 0.0;
                 }

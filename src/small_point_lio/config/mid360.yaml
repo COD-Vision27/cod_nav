@@ -1,33 +1,68 @@
 small_point_lio:
     ros__parameters:
+        use_sim_time: true                         # 仿真：使用 /clock 仿真时间
         lidar_topic: /livox/lidar                  # 点云话题名
         imu_topic: /livox/imu                      # IMU话题名
         lidar_type: livox_pointcloud2              # 雷达类型 livox_custom_msg, livox_pointcloud2, custom_mid360_driver, unilidar
-        lidar_frame: livox_frame                   # 雷达坐标系
+        lidar_frame: mid360                        # 仿真雷达坐标系
+        base_frame: baselink                       # 机器人基座坐标系
         save_pcd: false                            # 是否保存点云
+        # 是否由本节点发布 odom->base_frame 的 TF。实车 true；
+        # 仿真里由 rmu_gazebo_simulator/odom_to_tf.py 统一发布，launch 里覆盖成 false。
+        publish_tf: true
 
         # 点云过滤
         point_filter_num: 1                        # 多少个点取一个点
         min_distance: 0.5                          # 点云半径最小值，小于该值会被过滤
         max_distance: 1000.0                       # 点云半径最大值，大于该值会被过滤
         space_downsample: true                     # 是否启用点云降采样
-        space_downsample_leaf_size: 0.5            # 点云降采样时使用的栅格大小
+        # 降采样栅格要明显小于 map_resolution。SmallIVox::add_point 每个体素只保留
+        # 一个点，所以降采样后的点间距一旦接近体素边长，ivox 里的「面」就是漏的，
+        # h_point 凑不齐 NUM_MATCH_POINTS 个近邻，量测整条判废。
+        # 原来 leaf == map_resolution == 0.5，实测 93% 的点更新是空操作
+        # （/tmp/lio_diag.log 里 879 条采样有 819 条 dpos=0.0000），激光通道等于
+        # 关掉，ESKF 退化成纯 IMU 推算，Pp 从 0.58 涨到 1.7e6 后被一个巨大增益的
+        # 点更新踹飞（单点位移 3.56 m），107 s 仿真跑到 4.7 km 外。
+        # 注：get_closest_point 的邻域已从 7 扩到 27，但降采样仍需比体素细。
+        space_downsample_leaf_size: 0.08           # 点云降采样时使用的栅格大小
 
         # IMU处理
-        gravity: [0.0, 0.0, -9.810]                # 重力
+        # gz-sim 这个世界的重力实测是 -9.8 m/s²（world 文件没有覆盖 <gravity>，
+        # 静止时 /livox/imu 的 |a| = 9.79999，两个分量正好是 9.8*sin15° / 9.8*cos15°，
+        # 15° 就是 mid360 的 SDF 安装俯仰 0.261799 rad）。
+        # 原来写实车的 9.810，差 0.010 m/s²，会变成一个永久的竖直加速度偏置：
+        # /tmp/lio_diag.log 里 world_acc_z 从初始化第一帧起就恒定 -0.010，
+        # 纯积分 100 s 就是 50 m 的 z 漂移。必须和仿真实际重力一致。
+        gravity: [0.0, 0.0, -9.8]                  # 重力
         fix_gravity_direction: true                # 是否收集前200个IMU数据修正重力方向，重力的大小依旧从gravity参数获得
         check_satu: true                           # 是否开启IMU的数据饱和检查
-        satu_acc: 3.0                              # IMU的加速度饱和阈值
-        satu_gyro: 35.0                            # IMU的角速度饱和阈值
-        acc_norm: 1.0                              # IMU的加速度模长
+        # 注意：Gazebo(gz) 的 IMU 加速度单位是 m/s²（静止时 |a|≈9.81），
+        # 而实车 Livox IMU 输出的是 g。原来按实车配置 3.0/1.0，
+        # 在仿真里 z 轴 9.81 每次都超阈值 → 加速度量测全被判饱和丢弃，
+        # 同时 acc_norm=1.0 会把 m/s² 再乘 9.81 → 里程计立刻发散。
+        satu_acc: 30.0                             # IMU的加速度饱和阈值（≈3g，m/s²）
+        satu_gyro: 35.0                            # IMU的角速度饱和阈值（rad/s）
+        # imu_acceleration_scale = gravity.norm() / acc_norm，两边都取 9.8 才等于 1.0；
+        # 留 9.81 会把量测整体缩放 1.001 倍，等效于又加了一个 0.01 m/s² 的偏置。
+        acc_norm: 9.8                              # IMU的加速度模长（m/s² → scale=1.0）
+        # 加速度模长容差（m/s²）：|‖a‖-9.81| 超过它就判定这条 IMU 的加速度不可信，
+        # 只保留陀螺更新。gz 仿真里机器人静止时接触抖动会把 |a| 顶到 11~17，
+        # 不挡掉的话 LIO 会原地漂走（实测 3 s 仿真漂 10 m）。实车配置不设此项即为关闭。
+        acc_norm_tolerance: 0.5
 
         # 地图
-        map_resolution: 0.5                        # 地图分辨率
+        # 见上：ivox 体素边长。0.5 m 对 gz 的 312x32 gpu_lidar 太粗
+        # （每帧降采样后只剩 ~55 点），换成 0.25 m 并配合 0.08 m 降采样，
+        # 让 surface sheet 连续，h_point 才找得到 5 个共面近邻。
+        map_resolution: 0.25                       # 地图分辨率
         init_map_size: 10                          # 接收到多少个点才初始化地图
 
         # 雷达与IMU相对位姿
         extrinsic_est_en: false                    # 雷达与IMU的相对位姿是否通过预测得到
-        extrinsic_T: [-0.011, -0.02329, 0.04412]
+        # 仿真里 IMU 和雷达是同一个 link(mid360) 下的两个 sensor，
+        # 雷达本体在 SDF 里偏移 (0,0,0.03)，所以 T_IMU<-lidar = (0,0,0.03)。
+        # 原值是实车 mid360 的安装偏差 (~5cm)，在仿真里会让点云整体错位。
+        extrinsic_T: [0.0, 0.0, 0.03]
         extrinsic_R: [1.0, 0.0, 0.0,
                       0.0, 1.0, 0.0,
                       0.0, 0.0, 1.0]

@@ -149,7 +149,12 @@ namespace small_point_lio {
                     PHT.col(i) = P.col(state::omg_index + i) + P.col(state::bg_index + i);
                     HP.row(i) = P.row(state::omg_index + i) + P.row(state::bg_index + i);
                 }
-                if (!measurement_result.satu_check[i]) {
+                // 加速度的饱和标志位在 satu_check[i + 3]，不是 satu_check[i]（那是陀螺的）。
+                // 用错标志位的后果：acc_norm_tolerance 把某帧加速度判废时，h_imu 已经把
+                // z(i+3) 置零，但这里照样把 PHT/HP 的加速度行列建起来，于是滤波器当成
+                // 「来了一个零新息的真实量测」，只压缩 P 不做任何修正 -> 过度自信；
+                // 反过来陀螺饱和时又会把完全有效的加速度量测一起丢掉。
+                if (!measurement_result.satu_check[i + 3]) {
                     PHT.col(i + 3) = P.col(state::acceleration_index + i) + P.col(state::ba_index + i);
                     HP.row(i + 3) = P.row(state::acceleration_index + i) + P.row(state::ba_index + i);
                 }
@@ -158,7 +163,7 @@ namespace small_point_lio {
                 if (!measurement_result.satu_check[i]) {
                     HPHT.col(i) = HP.col(state::omg_index + i) + HP.col(state::bg_index + i);
                 }
-                if (!measurement_result.satu_check[i]) {
+                if (!measurement_result.satu_check[i + 3]) {
                     HPHT.col(i + 3) = HP.col(state::acceleration_index + i) + HP.col(state::ba_index + i);
                 }
                 HPHT(i, i) += measurement_result.imu_meas_omg_cov;

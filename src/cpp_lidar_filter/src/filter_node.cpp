@@ -5,6 +5,9 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl/filters/crop_box.h>
 #include <pcl/filters/voxel_grid.h>
+#include <pcl_ros/transforms.hpp>
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
 #include "visualization_msgs/msg/marker.hpp"
 
 class LidarFilterNode : public rclcpp::Node
@@ -14,22 +17,29 @@ public:
   {
     this->declare_parameter("input_topic", "/livox/lidar");
     this->declare_parameter("output_topic", "/livox/lidar_filtered");
+    this->declare_parameter("filter_frame", "baselink");
+    this->declare_parameter("tf_timeout_sec", 0.15);
     // 裁剪参数 (CropBox)
-    this->declare_parameter("min_x", -0.4);
-    this->declare_parameter("max_x", 0.4);
-    this->declare_parameter("min_y", -0.3);
-    this->declare_parameter("max_y", 0.3);
-    this->declare_parameter("min_z", -0.1);
-    this->declare_parameter("max_z", 0.6);
+    this->declare_parameter("min_x", -0.32);
+    this->declare_parameter("max_x", 0.32);
+    this->declare_parameter("min_y", -0.36);
+    this->declare_parameter("max_y", 0.30);
+    this->declare_parameter("min_z", -0.05);
+    this->declare_parameter("max_z", 0.65);
     this->declare_parameter("negative", true); // true = 挖掉中间
     // 降采样参数
     this->declare_parameter("leaf_size", 0.05);
 
     std::string input_topic = this->get_parameter("input_topic").as_string();
     std::string output_topic = this->get_parameter("output_topic").as_string();
+    filter_frame_ = this->get_parameter("filter_frame").as_string();
+
+    tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
     RCLCPP_INFO(this->get_logger(), "Listening on: %s", input_topic.c_str());
     RCLCPP_INFO(this->get_logger(), "Publishing to: %s", output_topic.c_str());
+    RCLCPP_INFO(this->get_logger(), "Filtering in frame: %s", filter_frame_.c_str());
 
     sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
       input_topic, rclcpp::SensorDataQoS(),
@@ -53,7 +63,7 @@ private:
     double max_z = this->get_parameter("max_z").as_double();
 
     visualization_msgs::msg::Marker marker;
-    marker.header.frame_id = "base_link";
+    marker.header.frame_id = filter_frame_;
     marker.header.stamp = this->now();
     marker.ns = "vehicle_body";
     marker.id = 0;
@@ -80,8 +90,31 @@ private:
   }
   void cloud_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
   {
+    sensor_msgs::msg::PointCloud2 transformed;
+    if (msg->header.frame_id == filter_frame_) {
+      transformed = *msg;
+    } else {
+      try {
+        const auto stamp = msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0 ?
+          this->now() : rclcpp::Time(msg->header.stamp);
+        const auto transform = tf_buffer_->lookupTransform(
+          filter_frame_, msg->header.frame_id, stamp,
+          rclcpp::Duration::from_seconds(
+            this->get_parameter("tf_timeout_sec").as_double()));
+        pcl_ros::transformPointCloud(filter_frame_, transform, *msg, transformed);
+        transformed.header = msg->header;
+        transformed.header.frame_id = filter_frame_;
+      } catch (const tf2::TransformException & ex) {
+        RCLCPP_WARN_THROTTLE(
+          this->get_logger(), *this->get_clock(), 2000,
+          "Dropping cloud: cannot transform %s -> %s: %s",
+          msg->header.frame_id.c_str(), filter_frame_.c_str(), ex.what());
+        return;
+      }
+    }
+
     pcl::PCLPointCloud2::Ptr cloud_in(new pcl::PCLPointCloud2);
-    pcl_conversions::toPCL(*msg, *cloud_in);
+    pcl_conversions::toPCL(transformed, *cloud_in);
 
    // CropBox裁剪 (去除车身)
     pcl::CropBox<pcl::PCLPointCloud2> crop;
@@ -114,7 +147,7 @@ private:
 
     sensor_msgs::msg::PointCloud2 output;
     pcl_conversions::fromPCL(*cloud_cropped, output);
-    output.header = msg->header;
+    output.header = transformed.header;
 
     pub_->publish(output);
   }
@@ -123,6 +156,9 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  std::string filter_frame_;
+  std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 };
 
 int main(int argc, char ** argv)

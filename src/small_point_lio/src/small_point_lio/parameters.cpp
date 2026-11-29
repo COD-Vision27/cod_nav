@@ -26,6 +26,9 @@ namespace small_point_lio {
         satu_acc = node.declare_parameter<double>("satu_acc") * 0.99;
         satu_gyro = node.declare_parameter<double>("satu_gyro") * 0.99;
         acc_norm = node.declare_parameter<double>("acc_norm");
+        // 加速度模长容差：|‖a‖ - |gravity|| 超过它就认为这条 IMU 的加速度不可信。
+        // 默认 1e9 = 关闭，只有显式配置的（仿真）配置才生效。
+        acc_norm_tolerance = node.declare_parameter<double>("acc_norm_tolerance", 1e9);
 
         // 地图
         map_resolution = node.declare_parameter<float>("map_resolution");
