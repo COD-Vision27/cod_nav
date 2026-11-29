@@ -30,6 +30,17 @@ namespace small_point_lio {
         Eigen::Matrix<state::value_type, 3, 1> linear_acceleration;
         double imu_acceleration_scale;
 
+        // 诊断：h_point 每个 return 分支的计数。激光量测被判废时 ESKF 就退化成纯 IMU
+        // 推算，P 会无界增长，所以必须能直接看出是哪一道门槛把点挡掉的。
+        struct RejectStats {
+            long accepted = 0;     // 找到 5 个共面近邻，量测有效
+            long no_neighbours = 0;// ivox 近邻不足 NUM_MATCH_POINTS（地图太稀）
+            long not_planar = 0;   // 5 个近邻不共面（超出 plane_threshold）
+            long degenerate = 0;   // 残差相对距离太小，被 match_sqaured 判据挡掉
+            void reset() { *this = RejectStats{}; }
+        };
+        RejectStats reject_stats;
+
         Estimator();
 
         void reset();

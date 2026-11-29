@@ -21,7 +21,7 @@ if [ ! -f "${CONVERTER}" ]; then
   exit 1
 fi
 
-PGM="${1:-${MAP_DIR}/rmul2026.pgm}"
+PGM="${1:-${MAP_DIR}/rmul2027.pgm}"
 [ "$#" -ge 1 ] && shift
 
 if [ ! -f "${PGM}" ]; then

@@ -16,6 +16,7 @@ namespace small_point_lio {
         last_timestamp_lidar = -1;
         last_timestamp_imu = -1;
         last_timestamp_dense_point = -1;
+        last_frame_stats = FrameStats{};
     }
 
     void Preprocess::on_point_cloud_callback(const std::vector<common::Point> &pointcloud) {
@@ -23,8 +24,20 @@ namespace small_point_lio {
         dense_points.reserve(pointcloud.size());
         filtered_points.clear();
         filtered_points.reserve(pointcloud.size());
+        last_frame_stats = FrameStats{};
+        last_frame_stats.raw = pointcloud.size();
         for (size_t i = 0; i < pointcloud.size(); i++) {
             const auto &point = pointcloud[i];
+            // gz 的 gpu_lidar 对无回波射线写 inf/NaN。inf 会被下面的 max_distance_squared
+            // 挡掉，但 NaN 的 `dist < min²` 和 `dist > max²` 两个比较都是 false，会直接漏过去：
+            //   - 进 filtered_points 后被 voxelgrid_sampling 的 21bit 坐标范围检查静默丢弃；
+            //   - 进 dense_points 后没有任何过滤，原样变成 /cloud_registered 里的 NaN 点，
+            //     下游 rviz / slam_toolbox 拿到脏点云。
+            // 统一在最前面拦掉，并计数，方便确认无回波射线到底占多少。
+            if (!point.position.allFinite()) {
+                last_frame_stats.nonfinite++;
+                continue;
+            }
             if (point.timestamp >= last_timestamp_dense_point) {
                 dense_points.push_back(point);
             }
@@ -36,6 +49,7 @@ namespace small_point_lio {
             }
             float dist = point.position.squaredNorm();
             if (dist < parameters->min_distance_squared || dist > parameters->max_distance_squared) {
+                last_frame_stats.out_of_range++;
                 continue;
             }
             filtered_points.push_back(point);
@@ -45,6 +59,7 @@ namespace small_point_lio {
         } else {
             processed_pointcloud = std::move(filtered_points);
         }
+        last_frame_stats.downsampled = processed_pointcloud.size();
         sort(dense_points.begin(), dense_points.end(),
              [](const auto &x, const auto &y) {
                  return x.timestamp < y.timestamp;

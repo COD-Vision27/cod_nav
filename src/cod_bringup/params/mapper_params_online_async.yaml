@@ -14,9 +14,6 @@ slam_toolbox:
     odom_frame: odom
     map_frame: map
     base_frame: baselink
-    # 仿真建图用 /scan：由 pointcloud_to_laserscan 从 3D 雷达投影得到，
-    # 能扫到低于 0.28 m 的场地障碍，且其 range_min=0.5 已把自车点滤掉。
-    # 原来的 /rplidar_a2/scan 装在 0.28 m，看不到低障碍，还会扫到车体。
     scan_topic: /scan
     use_map_saver: true
     mode: mapping #localization
@@ -37,10 +34,6 @@ slam_toolbox:
     max_laser_range: 20.0 #for rastering images
     minimum_time_interval: 0.1
     transform_timeout: 0.5
-    # 默认 false 时 map->odom 用“最后一次被处理的扫描时间戳”打时间戳；
-    # 车静止时扫描被 minimum_travel_distance 门限挡住、不再处理，
-    # map->odom 时间戳就被冻结，Nav2 controller 报 "Transform data too old" 并 abort 目标，
-    # 车永远动不了（死锁）。改为 true：每次都用当前时间发布，TF 始终新鲜。
     restamp_tf: true
     tf_buffer_duration: 30.
     stack_size_to_use: 40000000 #// program needs a larger stack size to serialize large maps

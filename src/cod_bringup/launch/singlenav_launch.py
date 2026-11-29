@@ -41,82 +41,75 @@ def generate_launch_description():
                 parameters=[{
                     'input_topic': '/livox/lidar',
                     'output_topic': '/livox/lidar_filtered',
-                    # 仿真 mid360 按 rpy=(45°,0,0) 安装，车体在雷达系里被旋转了 45°；
-                    # 原盒子盖不住车体，会漏出本体点。
-                    'min_x': -0.34, 'max_x': 0.34,
-                    'min_y': -0.38, 'max_y': 0.33,
-                    'min_z': -0.40, 'max_z': 0.33,
+                    'min_x': -0.595, 'max_x': 0.068,
+                    'min_y': -0.020, 'max_y': 0.600,
+                    'min_z': -0.350, 'max_z': 0.073,
                     'negative': True,   # 挖掉车身
                     'leaf_size': 0.05   # 降采样
                 }]
             ),
-            # Node(
-            #         package="small_point_lio",
-            #         executable="small_point_lio_node",
-            #         name="small_point_lio",
-            #         output="screen",
-            #         parameters=[
-            #             PathJoinSubstitution(
-            #                 [
-            #                     FindPackageShare("small_point_lio"),
-            #                     "config",
-            #                     "mid360.yaml",
-            #                 ]
-            #             )
-            #         ],
-            # ),
-            # Node(
-            #         package="small_gicp_relocalization",
-            #         executable="small_gicp_relocalization_node",
-            #         namespace="",
-            #         output="screen",
-            #         parameters=[
-            #             {
-            #                    "use_sim_time": True,
-            #                    "num_threads": 4,
-            #                    "num_neighbors": 10,
-            #                    "global_leaf_size": 0.25,
-            #                    "registered_leaf_size": 0.25,
-            #                    "max_dist_sq": 1.0,
-            #                    "map_frame": "map",
-            #                    "odom_frame": "odom",
-            #                    "base_frame": "baselink",
-            #                    "lidar_frame": "mid360",
-            #                    "prior_pcd_file": "/home/daiyuxin/cod_nav/src/cod_bringup/maps/rmul2026_walls.pcd",
-            #                    "input_cloud_topic": "/livox/lidar_raw",
-            #             }
-            #         ],
-            # ),
-
             Node(
-                package="tf2_ros",
-                executable="static_transform_publisher",
-                name="map_to_odom",
-                # rmul2027 地图是在「odom 原点 = 出生点」的坐标系里画的
-                # （odom_to_tf.py 的 zero_on_start=True 会把出生点平移到原点），
-                # 所以 map->odom 基本是单位变换；(0.30, 0) 只是地图 yaml 的水平
-                # origin 与场地内壁之间约 0.3 m 的裁剪误差补偿。
-                # 旧的 (1.276, 6.572) 是配 rmul2026_sim 地图的值，换图后必须改，
-                # 否则机器人会被放到地图上方 ~5 m 处。
-                arguments=[
-                    "--x",
-                    "0.30",
-                    "--y",
-                    "0.0",
-                    "--z",
-                    "0.05",
-                    "--roll",
-                    "0.0",
-                    "--pitch",
-                    "0.0",
-                    "--yaw",
-                    "0.0",
-                    "--frame-id",
-                    "map",
-                    "--child-frame-id",
-                    "odom",
-                ],
+                    package="small_point_lio",
+                    executable="small_point_lio_node",
+                    name="small_point_lio",
+                    output="screen",
+                    parameters=[
+                        PathJoinSubstitution(
+                            [
+                                FindPackageShare("small_point_lio"),
+                                "config",
+                                "mid360.yaml",
+                            ]
+                        ),
+                        {'publish_tf': False},
+                    ],
             ),
+            Node(
+                    package="small_gicp_relocalization",
+                    executable="small_gicp_relocalization_node",
+                    namespace="",
+                    output="screen",
+                    parameters=[
+                        {
+                               "use_sim_time": True,
+                               "num_threads": 4,
+                               "num_neighbors": 10,
+                               "global_leaf_size": 0.25,
+                               "registered_leaf_size": 0.25,
+                               "max_dist_sq": 0.25,
+                               "map_frame": "map",
+                               "odom_frame": "odom",
+                               "base_frame": "baselink",
+                               "lidar_frame": "mid360",
+                               "prior_pcd_file": "/home/daiyuxin/cod_nav/src/cod_bringup/maps/rmul2027_walls.pcd",
+                               "input_cloud_topic": "/cloud_registered",
+                        }
+                    ],
+            ),
+
+            # Node(
+            #     package="tf2_ros",
+            #     executable="static_transform_publisher",
+            #     name="map_to_odom",
+            #     arguments=[
+            #         "--x",
+            #         "0.30",
+            #         "--y",
+            #         "0.0",
+            #         "--z",
+            #         "0.05",
+            #         "--roll",
+            #         "0.0",
+            #         "--pitch",
+            #         "0.0",
+            #         "--yaw",
+            #         "0.0",
+            #         "--frame-id",
+            #         "map",
+            #         "--child-frame-id",
+            #         "odom",
+            #     ],
+            # ),
             # Node(
             #     package="fake_vel_transform",
             #     executable="fake_vel_transform_node",

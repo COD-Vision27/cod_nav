@@ -56,6 +56,9 @@ private:
   float registered_leaf_size_;
   float max_dist_sq_;
   std::vector<double> init_pose_;
+  bool prior_in_map_frame_;
+  bool freeze_after_first_convergence_;
+  bool frozen_{false};
 
   std::string map_frame_;
   std::string odom_frame_;

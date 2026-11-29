@@ -21,20 +21,39 @@ from PIL import Image
 def parse_map_yaml(path):
     """Parse the handful of keys nav2's map_server cares about, no yaml dep."""
     raw = {}
+    block_origin = []
+    in_block_origin = False
     with open(path) as f:
         for line in f:
-            line = line.split('#', 1)[0].strip()
-            if not line or ':' not in line:
+            line = line.split('#', 1)[0].rstrip()
+            stripped = line.strip()
+            # nav2 allows origin either inline (`origin: [x, y, z]`) or as a
+            # YAML block sequence (`origin:\n- x\n- y\n- z`).
+            if in_block_origin:
+                if stripped.startswith('-'):
+                    block_origin.append(float(stripped[1:].strip()))
+                    continue
+                in_block_origin = False
+            if not stripped or ':' not in stripped:
                 continue
-            key, value = line.split(':', 1)
-            raw[key.strip()] = value.strip()
+            key, value = stripped.split(':', 1)
+            key, value = key.strip(), value.strip()
+            if key == 'origin' and not value:
+                in_block_origin = True
+                continue
+            raw[key] = value
 
     def need(key):
         if key not in raw:
             sys.exit(f"error: '{key}' missing from {path}")
         return raw[key]
 
-    origin = json.loads(need('origin'))
+    if 'origin' in raw:
+        origin = json.loads(raw['origin'])
+    elif block_origin:
+        origin = block_origin
+    else:
+        sys.exit(f"error: 'origin' missing from {path}")
     if len(origin) < 2:
         sys.exit(f"error: 'origin' in {path} needs at least [x, y]")
     return {
