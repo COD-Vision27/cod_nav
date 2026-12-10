@@ -1,6 +1,11 @@
 import os
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction
+from launch.actions import (
+    DeclareLaunchArgument,
+    GroupAction,
+    IncludeLaunchDescription,
+    TimerAction,
+)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -17,7 +22,7 @@ def generate_launch_description():
 
     # 声明启动参数
     declare_use_sim_time = DeclareLaunchArgument(
-        'use_sim_time', default_value='true',
+        'use_sim_time', default_value='false',
         description='Use simulation (Gazebo) clock if true')
     declare_slam_params_file = DeclareLaunchArgument(
         'slam_params_file', default_value=os.path.join(bring_up_dir,'params','mapper_params_online_async.yaml')
@@ -60,7 +65,7 @@ def generate_launch_description():
                                 "mid360.yaml",
                             ]
                         ),
-                        {'publish_tf': False},
+                        {'publish_tf': True},
                     ],
             ),
             Node(
@@ -68,7 +73,7 @@ def generate_launch_description():
                 remappings=[('cloud_in',  '/livox/lidar_filtered'),
                             ('scan', '/scan')],
                 parameters=[{
-                    'target_frame': 'baselink',
+                    'target_frame': 'base_link',
                     'transform_tolerance': 0.5,
                     'min_height': 0.03,
                     'max_height': 1.00,
@@ -83,21 +88,44 @@ def generate_launch_description():
                 }],
                 name='pointcloud_to_laserscan'
             ),
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    os.path.join(
-                        get_package_share_directory('slam_toolbox'),
-                        'launch',
-                        'online_async_launch.py'
-                    )
-                ),
-                launch_arguments={
-                    'slam_params_file': slam_params_file,
-                    'use_sim_time': use_sim_time,
-                    'autostart': 'true',
-                    'use_lifecycle_manager': 'false'
-                }.items()
+            Node(
+                package='slam_toolbox',
+                executable='async_slam_toolbox_node',
+                name='slam_toolbox',
+                output='screen',
+                parameters=[
+                    slam_params_file,
+                    {
+                        'use_sim_time': use_sim_time,
+                        'use_lifecycle_manager': True
+                    }
+                ],
             ),
+            TimerAction(
+                period=0.3,
+                actions=[Node(
+                    package='nav2_lifecycle_manager',
+                    executable='lifecycle_manager',
+                    name='lifecycle_manager_slam',
+                    output='screen',
+                    parameters=[{
+                        'use_sim_time': use_sim_time,
+                        'autostart': True,
+                        'node_names': ['slam_toolbox']
+                    }],
+                )],
+            ),
+            # Node(
+            #     package='nav2_lifecycle_manager',
+            #     executable='lifecycle_manager',
+            #     name='lifecycle_manager_slam',
+            #     output='screen',
+            #     parameters=[{
+            #         'use_sim_time': use_sim_time,
+            #         'autostart': True,
+            #         'node_names': ['slam_toolbox']
+            #   }],
+            # ),
             # Node(
             #     package="tf2_ros",
             #     executable="static_transform_publisher",
@@ -120,12 +148,17 @@ def generate_launch_description():
             #         "odom",
             #     ],
             # ),
-            # Node(
-            #     package="fake_vel_transform",
-            #     executable="fake_vel_transform_node",
-            #     output="screen",
-            #     parameters=[{"use_sim_time": use_sim_time}],
-            # ),
+            Node(
+                package="fake_vel_transform",
+                executable="fake_vel_transform_node",
+                output="screen",
+                parameters=[{
+                    "use_sim_time": use_sim_time,
+                    # Compensate for the 90-degree yaw difference between the
+                    # LIO navigation frame and the physical chassis heading.
+                    "nav_heading_offset": 1.5707963267948966,
+                }],
+            ),
             Node(
                 package="cod_serial_ul26",
                 executable="cod_serial",
@@ -144,7 +177,7 @@ def generate_launch_description():
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(bring_up_dir,'launch','navigation_launch.py')),
                 launch_arguments={
-                                  'use_sim_time': "true",
+                                  'use_sim_time': "false",
                                   'autostart': "true",
                                   'params_file': nav2_params_file,
                                   'use_composition': 'False',

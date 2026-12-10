@@ -18,7 +18,7 @@ def generate_launch_description():
     fast_lio_config_file = 'mid360.yaml'
     # 声明启动参数
     declare_use_sim_time = DeclareLaunchArgument(
-        'use_sim_time', default_value='true',
+        'use_sim_time', default_value='false',
         description='Use simulation (Gazebo) clock if true')
     declare_slam_params_file = DeclareLaunchArgument(
         'slam_params_file', default_value=os.path.join(bring_up_dir,'params','mapper_params_async.yaml')
@@ -71,7 +71,7 @@ def generate_launch_description():
                     output="screen",
                     parameters=[
                         {
-                               "use_sim_time": True,
+                               "use_sim_time": False,
                                "num_threads": 4,
                                "num_neighbors": 10,
                                "global_leaf_size": 0.25,
@@ -79,8 +79,8 @@ def generate_launch_description():
                                "max_dist_sq": 0.25,
                                "map_frame": "map",
                                "odom_frame": "odom",
-                               "base_frame": "baselink",
-                               "lidar_frame": "mid360",
+                               "base_frame": "base_link",
+                               "lidar_frame": "livox_frame",
                                "prior_pcd_file": "/home/daiyuxin/cod_nav/src/cod_bringup/maps/rmul2027_walls.pcd",
                                "input_cloud_topic": "/cloud_registered",
                         }
@@ -110,12 +110,12 @@ def generate_launch_description():
             #         "odom",
             #     ],
             # ),
-            # Node(
-            #     package="fake_vel_transform",
-            #     executable="fake_vel_transform_node",
-            #     output="screen",
-            #     parameters=[{"use_sim_time": use_sim_time}],
-            # ),
+            Node(
+                package="fake_vel_transform",
+                executable="fake_vel_transform_node",
+                output="screen",
+                parameters=[{"use_sim_time": use_sim_time}],
+            ),
             Node(
                 package="cod_serial_ul26",
                 executable="cod_serial",
@@ -143,7 +143,7 @@ def generate_launch_description():
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(bring_up_dir,'launch','navigation_launch.py')),
                 launch_arguments={
-                                  'use_sim_time': "true",
+                                  'use_sim_time': "false",
                                   'autostart': "true",
                                   'params_file': nav2_params_file,
                                   'use_composition': 'False',

@@ -63,13 +63,16 @@ namespace small_point_lio {
             constexpr double kStillAccTol = 0.5;    // m/s²
             constexpr double kStillOmgTol = 0.1;    // rad/s
             constexpr double kStillFraction = 0.8;
+            const double acc_scale = parameters.gravity.norm() / parameters.acc_norm;
             const size_t window_begin = preprocess.imu_deque.size() > kGravityWindow
                                                  ? preprocess.imu_deque.size() - kGravityWindow
                                                  : 0;
             size_t still_count = 0;
             for (size_t i = window_begin; i < preprocess.imu_deque.size(); i++) {
                 const auto &imu_msg = preprocess.imu_deque[i];
-                if (std::abs(imu_msg.linear_acceleration.norm() - parameters.gravity.norm()) <= kStillAccTol &&
+                const double acceleration_mps2 =
+                        imu_msg.linear_acceleration.norm() * acc_scale;
+                if (std::abs(acceleration_mps2 - parameters.gravity.norm()) <= kStillAccTol &&
                     imu_msg.angular_velocity.norm() <= kStillOmgTol) {
                     still_count++;
                 }

@@ -1,8 +1,8 @@
 bt_navigator:
   ros__parameters:
-    use_sim_time: true
+    use_sim_time: false
     global_frame: map
-    robot_base_frame: baselink
+    robot_base_frame: base_link_fake
     odom_topic: /Odometry
     bt_loop_duration: 10
     timeout: 100
@@ -11,7 +11,7 @@ bt_navigator:
     default_nav_through_poses_bt_xml: $(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_through_poses_w_replanning_and_recovery.xml
 controller_server:
   ros__parameters:
-    use_sim_time: True
+    use_sim_time: False
     odom_topic: /Odometry
     controller_frequency: 50.0
     min_x_velocity_threshold: 0.001
@@ -28,29 +28,30 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.30 #放宽到25cm，高速omni机器人10cm太严导致绕圈
+      xy_goal_tolerance: 0.10
       yaw_goal_tolerance: 6.28
     FollowPath:
       plugin: "goal_approach_controller::GoalApproachController"
       inner_plugin: "nav2_mppi_controller::MPPIController"
       approach_distance: 1.0  #距目标时开始限速
       approach_velocity: 1.2  #接近目标时的速度上限
+      path_lookahead_distance: 0.8
+      transform_tolerance: 0.5
       time_steps: 80  #增加到80，预测时域4.8s，让MPPI能看到冲过目标的后果
       model_dt: 0.02  #稍微放大步长，配合time_steps延长预测时域
       batch_size: 1000 #控制器的采样数。
 
-      vx_std: 0.45 #更高速度下扩大 MPC 采样范围
-      
-      vy_std: 0.45
-      wz_std: 0.3
+      vx_std: 0.20
+      vy_std: 0.20
+      wz_std: 0.01
 
-      vx_max: 5.5
-      vy_max: 5.5
-      wz_max: 3.0
+      vx_max: 3.0
+      vy_max: 3.0
+      wz_max: 0.01
 
-      vx_min: -5.5
-      vy_min: -5.5
-      wz_min: -3.0
+      vx_min: -3.0
+      vy_min: -3.0
+      wz_min: -0.01
 
       ax_max: 4.5 #提高加速度以发挥更高巡航速度
       ay_max: 4.5
@@ -60,15 +61,15 @@ controller_server:
       ay_min: -6.5
       az_min: -5.0
 
-      iteration_count: 1
-      prune_distance: 1.7 #高速下提前剪枝已通过的路径点
+      iteration_count: 2
+      prune_distance: 0.6
       transform_tolerance: 1.0
-      temperature: 0.25 #大幅降低：让 MPPI 更果断选最优轨迹，不在次优之间摇摆
+      temperature: 0.15
       gamma: 0.015 #稍微提高正则化，减少激进抖动
       motion_model: "Omni" #控制器的运动模型。
       visualize: false #是否可视化。
       retry_attempt_limit: 2 #软重置的尝试次数
-      regenerate_noises: true
+      regenerate_noises: false
       TrajectoryVisualizer:
         trajectory_step: 5 #是指在可视化轨迹时，每隔多少个轨迹点绘制一个点。
         time_step: 3 #是指在可视化轨迹时，每隔多少个时间步长绘制一个点。
@@ -128,8 +129,8 @@ local_costmap:
       update_frequency: 20.0
       publish_frequency: 20.0
       global_frame: odom
-      robot_base_frame: baselink
-      use_sim_time: True
+      robot_base_frame: base_link_fake
+      use_sim_time: false
       rolling_window: true
       width: 10 
       height: 10
@@ -216,9 +217,9 @@ global_costmap:
       update_frequency: 20.0
       publish_frequency: 20.0
       global_frame: map
-      robot_base_frame: baselink
+      robot_base_frame: base_link_fake
       rolling_window: true
-      use_sim_time: True
+      use_sim_time: False
       robot_radius: 0.31
       # cod27 车体碰撞盒；footprint 同时用于清除自车点
       footprint: "[ [0.28, 0.26], [0.28, -0.32], [-0.28, -0.32], [-0.28, 0.26] ]"
@@ -296,14 +297,14 @@ global_costmap:
 
 map_server:
   ros__parameters:
-    use_sim_time: True
+    use_sim_time: False
     # Overridden in launch by the "map" launch configuration or provided default value.
     # To use in yaml, remove the default "map" value in the tb3_simulation_launch.py file & provide full path to map below.
     yaml_filename: ""
 
 map_saver:
   ros__parameters:
-    use_sim_time: True
+    use_sim_time: False
     save_map_timeout: 5.0
     free_thresh_default: 0.25
     occupied_thresh_default: 0.65
@@ -311,7 +312,7 @@ map_saver:
 
 planner_server:
   ros__parameters:
-    use_sim_time: true
+    use_sim_time: false
     expected_planner_frequency: 10.0
     planner_plugins: ["GridBased"]
     GridBased:
@@ -350,7 +351,7 @@ smoother_server:
   ros__parameters:
     costmap_topic: global_costmap/costmap_raw
     footprint_topic: global_costmap/published_footprint
-    robot_base_frame: baselink
+    robot_base_frame: base_link_fake
     transform_tolerance: 0.1
     smoother_plugins: ["savitzky_golay_smoother"]
     savitzky_golay_smoother:
@@ -363,7 +364,7 @@ smoother_server:
 
 behavior_server:
   ros__parameters:
-    use_sim_time: true
+    use_sim_time: false
     local_costmap_topic: local_costmap/costmap_raw
     global_costmap_topic: global_costmap/costmap_raw
     local_footprint_topic: local_costmap/published_footprint
@@ -382,7 +383,7 @@ behavior_server:
         plugin: "nav2_behaviors::AssistedTeleop"
     local_frame: odom
     global_frame: map
-    robot_base_frame: baselink
+    robot_base_frame: base_link_fake
     transform_tolerance: 0.1
     simulate_ahead_time: 2.0
     max_rotational_vel: 1.0
@@ -397,11 +398,11 @@ behavior_server:
 
 robot_state_publisher:
   ros__parameters:
-    use_sim_time: True
+    use_sim_time: False
 
 waypoint_follower:
   ros__parameters:
-    use_sim_time: True
+    use_sim_time: False
     loop_rate: 20
     stop_on_failure: false
     waypoint_task_executor_plugins: ["wait_at_waypoint"]

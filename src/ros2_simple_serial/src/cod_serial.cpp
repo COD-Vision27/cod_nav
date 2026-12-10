@@ -20,7 +20,8 @@ private:
     // 创建一个的数据包
     uint8_t header = 0xA5;
     float vx = msg->linear.x;
-    float vy = msg->linear.y;
+    // ROS uses +y left; the chassis protocol uses +y right.
+    float vy = -msg->linear.y;
     float vz = msg->linear.z;
 
     // Convert the packet to a byte array

@@ -1,6 +1,8 @@
 #ifndef FAKE_VEL_TRANSFORM__FAKE_VEL_TRANSFORM_HPP_
 #define FAKE_VEL_TRANSFORM__FAKE_VEL_TRANSFORM_HPP_
 
+#include <chrono>
+
 #include <tf2_ros/transform_broadcaster.h>
 
 #include <geometry_msgs/msg/twist.hpp>
@@ -33,8 +35,18 @@ private:
   std::string input_cmd_vel_topic_;
   std::string output_cmd_vel_topic_;
   float spin_speed_;
+  double min_linear_speed_;
+  double max_steer_rate_;
+  double linear_speed_filter_alpha_;
+  double zero_command_hold_duration_;
+  double nav_heading_offset_;
 
   double current_robot_base_angle_;
+  double controlled_speed_{0.0};
+  double controlled_angle_{0.0};
+  bool has_controlled_direction_{false};
+  std::chrono::steady_clock::time_point last_cmd_time_{};
+  std::chrono::steady_clock::time_point last_motion_cmd_time_{};
 };
 
 }  // namespace fake_vel_transform

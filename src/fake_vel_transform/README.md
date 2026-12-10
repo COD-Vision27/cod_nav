@@ -22,3 +22,4 @@
 * `input_cmd_vel_topic` (`string`, default: "") - 输入速度指令的话题
 * `output_cmd_vel_topic` (`string`, default: "") - 输出速度指令的话题。将原本基于 `fake_robot_base_frame` 的速度变换到 `robot_base_frame` 后发布
 * `spin_speed` (`double`, default: 0.0) - 底盘固定旋转速度
+* `nav_heading_offset` (`double`, default: 0.0) - 导航平移方向的 yaw 补偿角（弧度），正值逆时针旋转输出
