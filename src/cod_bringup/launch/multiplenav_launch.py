@@ -116,17 +116,6 @@ def generate_launch_description():
                 )],
             ),
             # Node(
-            #     package='nav2_lifecycle_manager',
-            #     executable='lifecycle_manager',
-            #     name='lifecycle_manager_slam',
-            #     output='screen',
-            #     parameters=[{
-            #         'use_sim_time': use_sim_time,
-            #         'autostart': True,
-            #         'node_names': ['slam_toolbox']
-            #   }],
-            # ),
-            # Node(
             #     package="tf2_ros",
             #     executable="static_transform_publisher",
             #     arguments=[
@@ -149,13 +138,24 @@ def generate_launch_description():
             #     ],
             # ),
             Node(
+                package='terrain_analyzer',
+                executable='terrain_analyzer_node',
+                name='terrain_analyzer',
+                output='screen',
+                parameters=[
+                    os.path.join(get_package_share_directory('terrain_analyzer'),
+                        'config',
+                        'terrain_analyzer.yaml'
+                    ),
+                    {'use_sim_time': use_sim_time}
+                ],
+            ),
+            Node(
                 package="fake_vel_transform",
                 executable="fake_vel_transform_node",
                 output="screen",
                 parameters=[{
                     "use_sim_time": use_sim_time,
-                    # Compensate for the 90-degree yaw difference between the
-                    # LIO navigation frame and the physical chassis heading.
                     "nav_heading_offset": 1.5707963267948966,
                 }],
             ),

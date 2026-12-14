@@ -138,11 +138,15 @@ local_costmap:
       robot_radius: 0.31
       # cod27 车体碰撞盒；footprint 同时用于清除自车点
       footprint: "[ [0.28, 0.26], [0.28, -0.32], [-0.28, -0.32], [-0.28, 0.26] ]"
-      plugins: ["stvl_voxel_layer","inflation_layer"]
+      plugins: ["stvl_voxel_layer","terrain_layer","inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0 #关键修正！原0.3衰减太慢，整个膨胀区代价都极高，MPPI没有梯度可用。5.0让代价快速衰减，形成清晰的"远离障碍物"梯度
         inflation_radius: 0.55 #加大膨胀半径，高速下需要更早看到障碍物
+      terrain_layer:
+        plugin: "terrain_costmap_layer::TerrainLayer"
+        enabled: true
+        topic: "/terrain_costmap"
       stvl_voxel_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
         enabled: true
