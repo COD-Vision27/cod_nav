@@ -1,7 +1,0 @@
-image: auto_map_200652.pgm
-mode: trinary
-resolution: 0.050
-origin: [-3.123, -7.215, 0]
-negate: 0
-occupied_thresh: 0.65
-free_thresh: 0.196
