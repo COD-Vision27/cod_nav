@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "nav2_core/controller.hpp"
+#include "nav2_costmap_2d/cost_values.hpp"
 #include "nav2_costmap_2d/costmap_2d_ros.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
@@ -55,6 +56,9 @@ public:
       node, name + ".approach_deceleration",
       rclcpp::ParameterValue(0.8));
     nav2_util::declare_parameter_if_not_declared(
+      node, name + ".braking_margin",
+      rclcpp::ParameterValue(0.0));
+    nav2_util::declare_parameter_if_not_declared(
       node, name + ".goal_tolerance",
       rclcpp::ParameterValue(0.10));
     nav2_util::declare_parameter_if_not_declared(
@@ -66,16 +70,31 @@ public:
     nav2_util::declare_parameter_if_not_declared(
       node, name + ".transform_tolerance",
       rclcpp::ParameterValue(0.5));
+    nav2_util::declare_parameter_if_not_declared(
+      node, name + ".use_clear_path_speed",
+      rclcpp::ParameterValue(false));
+    nav2_util::declare_parameter_if_not_declared(
+      node, name + ".path_clear_cost_threshold",
+      rclcpp::ParameterValue(200));
+    nav2_util::declare_parameter_if_not_declared(
+      node, name + ".obstacle_lookahead_distance",
+      rclcpp::ParameterValue(0.0));
 
     std::string inner_plugin_type;
     node->get_parameter(name + ".inner_plugin", inner_plugin_type);
     node->get_parameter(name + ".approach_distance", approach_distance_);
     node->get_parameter(name + ".approach_velocity", approach_velocity_);
     node->get_parameter(name + ".approach_deceleration", approach_deceleration_);
+    node->get_parameter(name + ".braking_margin", braking_margin_);
     node->get_parameter(name + ".goal_tolerance", goal_tolerance_);
     node->get_parameter(name + ".end_velocity", end_velocity_);
     node->get_parameter(name + ".path_lookahead_distance", path_lookahead_distance_);
     node->get_parameter(name + ".transform_tolerance", transform_tolerance_);
+    node->get_parameter(name + ".use_clear_path_speed", use_clear_path_speed_);
+    node->get_parameter(
+      name + ".path_clear_cost_threshold", path_clear_cost_threshold_);
+    node->get_parameter(
+      name + ".obstacle_lookahead_distance", obstacle_lookahead_distance_);
 
     // 通过pluginlib加载内部控制器
     loader_ = std::make_unique<pluginlib::ClassLoader<nav2_core::Controller>>(
@@ -86,11 +105,14 @@ public:
     RCLCPP_INFO(
       logger_,
       "GoalApproachController: 包装 [%s], approach_distance=%.2f m, approach_velocity=%.2f m/s, "
-      "approach_deceleration=%.2f m/s^2, goal_tolerance=%.2f m, "
-      "end_velocity=%.2f m/s, path_lookahead_distance=%.2f m",
+      "approach_deceleration=%.2f m/s^2, braking_margin=%.2f m, goal_tolerance=%.2f m, "
+      "end_velocity=%.2f m/s, path_lookahead_distance=%.2f m, "
+      "use_clear_path_speed=%s, path_clear_cost_threshold=%d, "
+      "obstacle_lookahead_distance=%.2f m",
       inner_plugin_type.c_str(), approach_distance_, approach_velocity_,
-      approach_deceleration_, goal_tolerance_, end_velocity_,
-      path_lookahead_distance_);
+      approach_deceleration_, braking_margin_, goal_tolerance_, end_velocity_,
+      path_lookahead_distance_, use_clear_path_speed_ ? "true" : "false",
+      path_clear_cost_threshold_, obstacle_lookahead_distance_);
   }
 
   void cleanup() override
@@ -195,36 +217,71 @@ public:
       projected_arc_length + std::max(0.0, path_lookahead_distance_),
       total_length);
 
-    geometry_msgs::msg::PoseStamped lookahead_in_path;
-    if (lookahead_arc_length >= total_length - 1e-6 || pose_count == 1) {
-      lookahead_in_path = path_.poses.back();
-    } else {
-      const auto upper = std::upper_bound(
-        cumulative_lengths.begin(), cumulative_lengths.end(),
-        lookahead_arc_length);
-      const size_t end_index = static_cast<size_t>(
-        std::distance(cumulative_lengths.begin(), upper));
-      const size_t start_index = end_index > 0 ? end_index - 1 : 0;
-      const double start_length = cumulative_lengths[start_index];
-      const double end_length = cumulative_lengths[end_index];
-      const double ratio = end_length > start_length ?
-        (lookahead_arc_length - start_length) /
-        (end_length - start_length) : 0.0;
+    const auto pose_on_path = [&](double arc_length) {
+        geometry_msgs::msg::PoseStamped pose_in_path;
+        if (arc_length >= total_length - 1e-6 || pose_count == 1) {
+          pose_in_path = path_.poses.back();
+        } else {
+          const auto upper = std::upper_bound(
+            cumulative_lengths.begin(), cumulative_lengths.end(), arc_length);
+          const size_t end_index = static_cast<size_t>(
+            std::distance(cumulative_lengths.begin(), upper));
+          const size_t start_index = end_index > 0 ? end_index - 1 : 0;
+          const double start_length = cumulative_lengths[start_index];
+          const double end_length = cumulative_lengths[end_index];
+          const double ratio = end_length > start_length ?
+            (arc_length - start_length) / (end_length - start_length) : 0.0;
 
-      const auto & start_pose = path_.poses[start_index];
-      const auto & end_pose = path_.poses[end_index];
-      lookahead_in_path = start_pose;
-      lookahead_in_path.pose.position.x =
-        start_pose.pose.position.x +
-        ratio * (end_pose.pose.position.x - start_pose.pose.position.x);
-      lookahead_in_path.pose.position.y =
-        start_pose.pose.position.y +
-        ratio * (end_pose.pose.position.y - start_pose.pose.position.y);
-    }
+          const auto & start_pose = path_.poses[start_index];
+          const auto & end_pose = path_.poses[end_index];
+          pose_in_path = start_pose;
+          pose_in_path.pose.position.x =
+            start_pose.pose.position.x +
+            ratio * (end_pose.pose.position.x - start_pose.pose.position.x);
+          pose_in_path.pose.position.y =
+            start_pose.pose.position.y +
+            ratio * (end_pose.pose.position.y - start_pose.pose.position.y);
+        }
 
-    lookahead_in_path.header.frame_id = path_frame;
-    lookahead_in_path.header.stamp = pose.header.stamp;
-    lookahead_in_path.pose.position.z = 0.0;
+        pose_in_path.header.frame_id = path_frame;
+        pose_in_path.header.stamp = pose.header.stamp;
+        pose_in_path.pose.position.z = 0.0;
+        return pose_in_path;
+      };
+
+    geometry_msgs::msg::PoseStamped lookahead_in_path =
+      pose_on_path(lookahead_arc_length);
+
+    const auto pose_at_or_beyond_path = [&](double arc_length) {
+        if (arc_length <= total_length + 1e-6) {
+          return pose_on_path(std::min(arc_length, total_length));
+        }
+
+        geometry_msgs::msg::PoseStamped extended_pose = path_.poses.back();
+        double tangent_x = 0.0;
+        double tangent_y = 0.0;
+        if (pose_count > 1) {
+          const auto & previous = path_.poses[pose_count - 2].pose.position;
+          const auto & last = path_.poses.back().pose.position;
+          tangent_x = last.x - previous.x;
+          tangent_y = last.y - previous.y;
+        }
+        double tangent_length = std::hypot(tangent_x, tangent_y);
+        if (tangent_length < 1e-6) {
+          tangent_x = path_.poses.back().pose.position.x - robot_x;
+          tangent_y = path_.poses.back().pose.position.y - robot_y;
+          tangent_length = std::hypot(tangent_x, tangent_y);
+        }
+        if (tangent_length > 1e-6) {
+          const double extension = arc_length - total_length;
+          extended_pose.pose.position.x += tangent_x / tangent_length * extension;
+          extended_pose.pose.position.y += tangent_y / tangent_length * extension;
+        }
+        extended_pose.header.frame_id = path_frame;
+        extended_pose.header.stamp = pose.header.stamp;
+        extended_pose.pose.position.z = 0.0;
+        return extended_pose;
+      };
 
     geometry_msgs::msg::PoseStamped goal_candidate = goal_;
     goal_candidate.header.frame_id = path_frame;
@@ -256,12 +313,108 @@ public:
     double direction_length = std::hypot(direction_dx, direction_dy);
     double speed = std::hypot(cmd.twist.linear.x, cmd.twist.linear.y);
 
-    if (goal_distance < approach_distance_ && speed > 1e-6) {
-      const double remaining = std::max(0.0, goal_distance - goal_tolerance_);
-      const double braking_speed = std::sqrt(
-        end_velocity_ * end_velocity_ +
-        2.0 * std::max(0.0, approach_deceleration_) * remaining);
-      speed = std::min(speed, std::min(approach_velocity_, braking_speed));
+    bool path_clear = false;
+    bool has_obstacle = false;
+    constexpr double kObstacleStopBuffer = 0.10;
+    double obstacle_clearance = std::numeric_limits<double>::infinity();
+    const double scan_distance = std::max(
+      use_clear_path_speed_ ? path_lookahead_distance_ : 0.0,
+      obstacle_lookahead_distance_);
+    if (scan_distance > 1e-3) {
+      const std::string costmap_frame = costmap_ros_->getGlobalFrameID();
+      geometry_msgs::msg::TransformStamped path_to_costmap;
+      bool transform_ok = true;
+      try {
+        if (path_frame == costmap_frame) {
+          path_to_costmap.header.frame_id = costmap_frame;
+          path_to_costmap.child_frame_id = path_frame;
+          path_to_costmap.transform.rotation.w = 1.0;
+        } else {
+          path_to_costmap = tf_buffer_->lookupTransform(
+            costmap_frame, path_frame, pose.header.stamp,
+            tf2::durationFromSec(transform_tolerance_));
+        }
+      } catch (const tf2::TransformException & ex) {
+        transform_ok = false;
+        RCLCPP_WARN_THROTTLE(
+          logger_, *node_clock_, 2000,
+          "Path clearance transform failed: %s", ex.what());
+      }
+
+      if (transform_ok) {
+        const auto * costmap = costmap_ros_->getCostmap();
+        constexpr double kSampleStep = 0.10;
+        const int sample_count = std::max(
+          1, static_cast<int>(std::ceil(scan_distance / kSampleStep)));
+        path_clear = use_clear_path_speed_;
+        for (int i = 1; i <= sample_count; ++i) {
+          const double distance_ahead = std::min(
+            scan_distance, static_cast<double>(i) * kSampleStep);
+          const auto sample_in_path =
+            pose_at_or_beyond_path(projected_arc_length + distance_ahead);
+          geometry_msgs::msg::PointStamped point_in_path;
+          geometry_msgs::msg::PointStamped point_in_costmap;
+          point_in_path.header = sample_in_path.header;
+          point_in_path.point = sample_in_path.pose.position;
+          tf2::doTransform(point_in_path, point_in_costmap, path_to_costmap);
+
+          unsigned int map_x = 0;
+          unsigned int map_y = 0;
+          if (!costmap->worldToMap(
+              point_in_costmap.point.x, point_in_costmap.point.y, map_x, map_y) ||
+            static_cast<int>(costmap->getCost(map_x, map_y)) >=
+            path_clear_cost_threshold_)
+          {
+            has_obstacle = true;
+            obstacle_clearance = distance_ahead;
+            if (use_clear_path_speed_ &&
+              distance_ahead <= path_lookahead_distance_)
+            {
+              path_clear = false;
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    double target_speed = speed;
+    bool has_speed_target = false;
+    if (goal_distance < approach_distance_) {
+      has_speed_target = true;
+      if (goal_distance <= goal_tolerance_) {
+        target_speed = 0.0;
+      } else {
+        // braking_margin 用于覆盖控制周期、底盘响应和定位更新延迟，提前开始制动
+        const double remaining = std::max(
+          0.0, goal_distance - goal_tolerance_ - std::max(0.0, braking_margin_));
+        const double braking_speed = std::sqrt(
+          end_velocity_ * end_velocity_ +
+          2.0 * std::max(0.0, approach_deceleration_) * remaining);
+        target_speed = std::min(approach_velocity_, braking_speed);
+      }
+    }
+    if (has_obstacle) {
+      has_speed_target = true;
+      if (obstacle_clearance <= kObstacleStopBuffer) {
+        target_speed = 0.0;
+      } else {
+        const double obstacle_remaining = std::max(
+          0.0, obstacle_clearance - kObstacleStopBuffer -
+          std::max(0.0, braking_margin_));
+        const double obstacle_speed = std::sqrt(
+          end_velocity_ * end_velocity_ +
+          2.0 * std::max(0.0, approach_deceleration_) * obstacle_remaining);
+        target_speed = std::min(target_speed, obstacle_speed);
+      }
+    }
+    if (has_speed_target) {
+      if (use_clear_path_speed_ && path_clear) {
+        // 路径前方无障碍时按连续速度曲线巡航，避免MPPI低速采样把机器人困在底盘死区附近
+        speed = target_speed;
+      } else {
+        speed = std::min(speed, target_speed);
+      }
     }
 
     if (direction_length > 1e-3) {
@@ -279,14 +432,15 @@ public:
       RCLCPP_INFO_THROTTLE(
         logger_, *node_clock_, 1000,
         "Path direction in %s: goal=(%.3f, %.3f) d=%.3f, "
-        "lookahead=(%.3f, %.3f) d=%.3f, angle=%.1f deg, speed=%.3f m/s",
+        "lookahead=(%.3f, %.3f) d=%.3f, angle=%.1f deg, speed=%.3f m/s, "
+        "target=%.3f m/s, clear=%s",
         base_frame.c_str(),
         goal_in_base.pose.position.x, goal_in_base.pose.position.y,
         goal_distance,
         lookahead_pose.pose.position.x, lookahead_pose.pose.position.y,
         std::hypot(lookahead_pose.pose.position.x, lookahead_pose.pose.position.y),
         std::atan2(direction_dy, direction_dx) * 180.0 / M_PI,
-        speed);
+        speed, target_speed, path_clear ? "true" : "false");
       cmd.twist.linear.x = speed * direction_dx / direction_length;
       cmd.twist.linear.y = speed * direction_dy / direction_length;
       cmd.twist.angular.z = 0.0;
@@ -316,10 +470,14 @@ private:
   double approach_distance_{1.5};
   double approach_velocity_{0.5};
   double approach_deceleration_{0.8};
+  double braking_margin_{0.0};
   double goal_tolerance_{0.10};
   double end_velocity_{0.15};
   double path_lookahead_distance_{0.8};
   double transform_tolerance_{0.5};
+  bool use_clear_path_speed_{false};
+  int path_clear_cost_threshold_{200};
+  double obstacle_lookahead_distance_{0.0};
 };
 
 }  // namespace goal_approach_controller

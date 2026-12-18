@@ -34,9 +34,13 @@ controller_server:
       plugin: "goal_approach_controller::GoalApproachController"
       inner_plugin: "nav2_mppi_controller::MPPIController"
       approach_distance: 25.0  #距目标时开始限速
-      approach_velocity: 1.5 #接近目标时的速度上限
-      approach_deceleration: 1.2 #接近终点时平稳制动，巡航段尽量保持1.5m/s
+      approach_velocity: 2.0 #巡航速度目标
+      approach_deceleration: 1.0 #提前平稳制动，2m/s时约2.4m前开始减速
+      braking_margin: 0.30 #覆盖控制、底盘和定位延迟，避免冲过终点
       end_velocity: 0.15
+      use_clear_path_speed: true #路径前方无障碍时使用连续速度曲线，避免MPPI起步爬行或速度忽高忽低
+      path_clear_cost_threshold: 200 #路径采样点代价超过该值时回退到MPPI速度控制
+      obstacle_lookahead_distance: 4.0 #向前扫描4m，必要时越过目标点检测墙体并提前限速
       path_lookahead_distance: 0.8
       transform_tolerance: 0.5
       time_steps: 60  #预测时域1.2s，降低计算负载以稳定保持50Hz控制频率
@@ -47,20 +51,20 @@ controller_server:
       vy_std: 0.20
       wz_std: 0.01
 
-      vx_max: 1.5
-      vy_max: 1.5
+      vx_max: 2.0
+      vy_max: 2.0
       wz_max: 0.01
 
-      vx_min: -1.5
-      vy_min: -1.5
+      vx_min: -2.0
+      vy_min: -2.0
       wz_min: -0.01
 
-      ax_max: 2.0 #与velocity_smoother一致，保证起步能快速达到1.5m/s
-      ay_max: 2.0
+      ax_max: 2.5 #与velocity_smoother一致，保证起步能快速接近2m/s
+      ay_max: 2.5
       az_max: 4.0
 
-      ax_min: -2.5 #与velocity_smoother一致，保持制动和折返连续
-      ay_min: -2.5
+      ax_min: -4.0 #保留更大紧急制动裕量，正常制动仍按1.0m/s²曲线执行
+      ay_min: -4.0
       az_min: -5.0
 
       iteration_count: 1
@@ -422,11 +426,11 @@ velocity_smoother:
     smoothing_frequency: 50.0
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [1.5, 1.5, 0.5] #与 MPPI 限速一致，不再截断高速输出
-    min_velocity: [-1.5, -1.5, -0.5]
+    max_velocity: [2.0, 2.0, 0.5] #与 MPPI/控制器巡航速度一致
+    min_velocity: [-2.0, -2.0, -0.5]
     deadband_velocity: [0.05, 0.05, 0.05]
     velocity_timeout: 1.0
-    max_accel: [2.0, 2.0, 2.0] #与 MPPI 一致，约0.75s从静止加速到1.5m/s
-    max_decel: [-2.5, -2.5, -2.5] #与 MPPI 制动一致，折返更利落
+    max_accel: [2.5, 2.5, 2.0] #与 MPPI 一致，约0.8s从静止加速到2m/s
+    max_decel: [-4.0, -4.0, -3.0] #保留紧急制动裕量，正常终点制动由控制器曲线平滑完成
     odom_topic: "/Odometry"
     odom_duration: 0.1
