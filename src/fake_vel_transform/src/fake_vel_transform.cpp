@@ -93,6 +93,7 @@ void FakeVelTransform::cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr
       time_since_motion >= zero_command_hold_duration_)
     {
       controlled_speed_ = 0.0;
+      has_controlled_direction_ = false;
     }
   } else {
     last_motion_cmd_time_ = now;

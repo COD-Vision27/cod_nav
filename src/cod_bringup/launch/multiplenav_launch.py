@@ -137,25 +137,27 @@ def generate_launch_description():
             #         "odom",
             #     ],
             # ),
-            Node(
-                package='terrain_analyzer',
-                executable='terrain_analyzer_node',
-                name='terrain_analyzer',
-                output='screen',
-                parameters=[
-                    os.path.join(get_package_share_directory('terrain_analyzer'),
-                        'config',
-                        'terrain_analyzer.yaml'
-                    ),
-                    {'use_sim_time': use_sim_time}
-                ],
-            ),
+            # Node(
+            #     package='terrain_analyzer',
+            #     executable='terrain_analyzer_node',
+            #     name='terrain_analyzer',
+            #     output='screen',
+            #     parameters=[
+            #         os.path.join(get_package_share_directory('terrain_analyzer'),
+            #             'config',
+            #             'terrain_analyzer.yaml'
+            #         ),
+            #         {'use_sim_time': use_sim_time}
+            #     ],
+            # ),
             Node(
                 package="fake_vel_transform",
                 executable="fake_vel_transform_node",
                 output="screen",
                 parameters=[{
                     "use_sim_time": use_sim_time,
+                    "linear_speed_filter_alpha": 1.0,
+                    "max_steer_rate": 6.283185307179586,
                     "nav_heading_offset": 1.5707963267948966,
                 }],
             ),

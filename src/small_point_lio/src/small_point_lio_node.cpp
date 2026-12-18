@@ -55,7 +55,9 @@ namespace small_point_lio {
                         RCLCPP_INFO(rclcpp::get_logger("small_point_lio"), "save pcd success");
                     }).detach();
                 });
-        small_point_lio->set_odometry_callback([this, lidar_frame, base_frame, publish_tf](const common::Odometry &odometry) {
+        auto odom_alignment = std::make_shared<tf2::Transform>(tf2::Transform::getIdentity());
+        auto odom_alignment_ready = std::make_shared<bool>(false);
+        small_point_lio->set_odometry_callback([this, lidar_frame, base_frame, publish_tf, odom_alignment, odom_alignment_ready](const common::Odometry &odometry) {
             last_odometry = odometry;
 
             builtin_interfaces::msg::Time time_msg;
@@ -81,9 +83,23 @@ namespace small_point_lio {
             // lookupTransform(lidar, base) 得到的是 T_{lidar<-baselink}，
             // LIO 输出的 odometry 是 T_{odom<-lidar}，所以正确合成是
             //   T_{odom<-baselink} = T_{odom<-lidar} * T_{lidar<-baselink}
-            // 原来的 E^-1 * O * E 是相似变换，等于把整个 odom 系又转了一个安装俯仰角（15°），
-            // 地面点在 odom 里被抬高 d*sin(15°)（1 m 处就有 0.26 m），直接被代价地图标成障碍物。
             tf2::Transform tf_odom_to_base_link = tf_lidar_odom_to_lidar_frame * tf_base_link_to_lidar_frame;
+
+            // LIO 的 odom 轴跟随上电时的雷达姿态；Mid-360 倾斜安装时整个 odom
+            // 会跟着倾斜，二维 local_costmap 的 XY 平面也就和地面有一个安装角。
+            // 第一次拿到有效里程计时，把世界系绕原点转到“底盘水平、保持当前 yaw”的
+            // 方向，后续里程计、TF 和点云都用这个同一修正，避免各话题互相错位。
+            if (!*odom_alignment_ready) {
+                double roll = 0.0, pitch = 0.0, yaw = 0.0;
+                const tf2::Matrix3x3 raw_basis = tf_odom_to_base_link.getBasis();
+                raw_basis.getRPY(roll, pitch, yaw);
+                tf2::Quaternion level_yaw;
+                level_yaw.setRPY(0.0, 0.0, yaw);
+                odom_alignment->setBasis(tf2::Matrix3x3(level_yaw) * raw_basis.transpose());
+                odom_alignment->setOrigin(tf2::Vector3(0.0, 0.0, 0.0));
+                *odom_alignment_ready = true;
+            }
+            tf_odom_to_base_link = (*odom_alignment) * tf_odom_to_base_link;
             transform_stamped.transform = tf2::toMsg(tf_odom_to_base_link);
 
             nav_msgs::msg::Odometry odometry_msg;
@@ -102,9 +118,9 @@ namespace small_point_lio {
             // 全 0 会让控制器每个周期都以为车是静止的，高速下直接冲过目标点。
             // ESKF 的 velocity 在 world(odom) 系、omg 在雷达/IMU 系，都要转到 baselink 系，
             // 因为 nav_msgs/Odometry 的 twist 定义在 child_frame_id(=baselink) 下。
-            const tf2::Matrix3x3 R_odom_to_base = tf_odom_to_base_link.getBasis();
-            const tf2::Vector3 v_base = R_odom_to_base.transpose() *
+            const tf2::Vector3 v_odom = odom_alignment->getBasis() *
                                         tf2::Vector3(odometry.velocity.x(), odometry.velocity.y(), odometry.velocity.z());
+            const tf2::Vector3 v_base = tf_odom_to_base_link.getBasis().transpose() * v_odom;
             // tf_base_link_to_lidar_frame 实际是 T_{lidar<-baselink}，取其逆转回 baselink
             const tf2::Vector3 w_base = tf_base_link_to_lidar_frame.getBasis().transpose() *
                                         tf2::Vector3(odometry.angular_velocity.x(), odometry.angular_velocity.y(),
@@ -121,7 +137,7 @@ namespace small_point_lio {
             }
             odometry_publisher->publish(odometry_msg);
         });
-        small_point_lio->set_pointcloud_callback([this, save_pcd, lidar_frame, base_frame](const std::vector<Eigen::Vector3f> &pointcloud) {
+        small_point_lio->set_pointcloud_callback([this, save_pcd, lidar_frame, base_frame, odom_alignment](const std::vector<Eigen::Vector3f> &pointcloud) {
             if (pointcloud_publisher->get_subscription_count() > 0) {
                 builtin_interfaces::msg::Time time_msg;
                 time_msg.sec = std::floor(last_odometry.timestamp);
@@ -165,11 +181,13 @@ namespace small_point_lio {
                 msg.data.resize(msg.row_step * msg.height);
                 auto pointer = reinterpret_cast<float *>(msg.data.data());
                 for (const auto &point: pointcloud) {
-                    *pointer = point.x();
+                    const tf2::Vector3 p_odom = (*odom_alignment) *
+                                                tf2::Vector3(point.x(), point.y(), point.z());
+                    *pointer = static_cast<float>(p_odom.x());
                     ++pointer;
-                    *pointer = point.y();
+                    *pointer = static_cast<float>(p_odom.y());
                     ++pointer;
-                    *pointer = point.z();
+                    *pointer = static_cast<float>(p_odom.z());
                     ++pointer;
                     *pointer = 0;
                     ++pointer;

@@ -132,9 +132,21 @@ namespace small_point_lio {
                 // 它每帧都被 update_imu 直接观测，这里只是给个自洽初值。
                 estimator.kf.x.acceleration = -R_init.transpose() * estimator.kf.x.gravity;
                 // init map：ivox 里存的是 world(odom) 系点，初始姿态非单位阵时要一起转过去。
-                for (const auto &point: preprocess.point_deque) {
+                for (const auto &point : preprocess.point_deque) {
+                    Eigen::Matrix<state::value_type, 3, 1> point_imu;
+                    if (parameters.extrinsic_est_en) {
+                        point_imu =
+                            estimator.kf.x.offset_R_L_I *
+                            point.position.cast<state::value_type>() +
+                            estimator.kf.x.offset_T_L_I;
+                    } else {
+                        point_imu =
+                            estimator.Lidar_R_wrt_IMU *
+                            point.position.cast<state::value_type>() +
+                            estimator.Lidar_T_wrt_IMU;
+                    }
                     estimator.ivox->add_point(
-                            (R_init * point.position.cast<state::value_type>()).cast<float>());
+                        (R_init * point_imu).cast<float>());
                 }
                 // init time
                 if (preprocess.point_deque.empty()) {

@@ -22,7 +22,7 @@ small_point_lio:
         # 关掉，ESKF 退化成纯 IMU 推算，Pp 从 0.58 涨到 1.7e6 后被一个巨大增益的
         # 点更新踹飞（单点位移 3.56 m），107 s 仿真跑到 4.7 km 外。
         # 注：get_closest_point 的邻域已从 7 扩到 27，但降采样仍需比体素细。
-        space_downsample_leaf_size: 0.5           # 点云降采样时使用的栅格大小
+        space_downsample_leaf_size: 0.08           # 点云降采样时使用的栅格大小
 
         # IMU处理
         # gz-sim 这个世界的重力实测是 -9.8 m/s²（world 文件没有覆盖 <gravity>，
@@ -52,7 +52,7 @@ small_point_lio:
         # 见上：ivox 体素边长。0.5 m 对 gz 的 312x32 gpu_lidar 太粗
         # （每帧降采样后只剩 ~55 点），换成 0.25 m 并配合 0.08 m 降采样，
         # 让 surface sheet 连续，h_point 才找得到 5 个共面近邻。
-        map_resolution: 0.5                       # 地图分辨率
+        map_resolution: 0.25                       # 地图分辨率
         init_map_size: 10                          # 接收到多少个点才初始化地图
 
         # 雷达与IMU相对位姿
