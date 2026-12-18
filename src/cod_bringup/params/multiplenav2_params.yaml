@@ -35,11 +35,13 @@ controller_server:
       inner_plugin: "nav2_mppi_controller::MPPIController"
       approach_distance: 25.0  #距目标时开始限速
       approach_velocity: 1.5 #接近目标时的速度上限
+      approach_deceleration: 1.2 #接近终点时平稳制动，巡航段尽量保持1.5m/s
+      end_velocity: 0.15
       path_lookahead_distance: 0.8
       transform_tolerance: 0.5
-      time_steps: 80  #增加到80，预测时域4.8s，让MPPI能看到冲过目标的后果
-      model_dt: 0.02  #稍微放大步长，配合time_steps延长预测时域
-      batch_size: 1000 #控制器的采样数。
+      time_steps: 60  #预测时域1.2s，降低计算负载以稳定保持50Hz控制频率
+      model_dt: 0.02  #与50Hz控制周期一致
+      batch_size: 800 #适当减少采样数，避免控制循环掉频造成速度抖动
 
       vx_std: 0.20
       vy_std: 0.20
@@ -53,19 +55,19 @@ controller_server:
       vy_min: -1.5
       wz_min: -0.01
 
-      ax_max: 1.0 #提高加速度以发挥更高巡航速度
-      ay_max: 1.0
+      ax_max: 2.0 #与velocity_smoother一致，保证起步能快速达到1.5m/s
+      ay_max: 2.0
       az_max: 4.0
 
-      ax_min: -1.5 #高速下保证足够的制动能力
-      ay_min: -1.5
+      ax_min: -2.5 #与velocity_smoother一致，保持制动和折返连续
+      ay_min: -2.5
       az_min: -5.0
 
       iteration_count: 1
       prune_distance: 2.8
       transform_tolerance: 1.0
-      temperature: 0.3
-      gamma: 0.015 #稍微提高正则化，减少激进抖动
+      temperature: 0.15 #保持MPPI对巡航候选的区分度，避免高速目标下速度塌到低速
+      gamma: 0.015 #正则化，减少激进抖动
       motion_model: "Omni" #控制器的运动模型。
       visualize: false #是否可视化。
       retry_attempt_limit: 2 #软重置的尝试次数
@@ -109,7 +111,7 @@ controller_server:
       PathFollowCritic: #必须开启，这是防止乱跑的核心
         enabled: true
         cost_power: 1
-        cost_weight: 8.0
+        cost_weight: 15.0
         offset_from_furthest: 5 #关注路径前方更远的点
         threshold_to_consider: 2.4 #缩小关闭距离，让路径跟随一直引导到接近目标，防止圆周运动
 
@@ -417,14 +419,14 @@ waypoint_follower:
 
 velocity_smoother:
   ros__parameters:
-    smoothing_frequency: 30.0
+    smoothing_frequency: 50.0
     scale_velocities: False
     feedback: "OPEN_LOOP"
     max_velocity: [1.5, 1.5, 0.5] #与 MPPI 限速一致，不再截断高速输出
     min_velocity: [-1.5, -1.5, -0.5]
     deadband_velocity: [0.05, 0.05, 0.05]
     velocity_timeout: 1.0
-    max_accel: [1.0, 1.0, 1.0] #与 MPPI 加速度一致
-    max_decel: [-1.5, -1.5, -1.5] #与 MPPI 制动一致
+    max_accel: [2.0, 2.0, 2.0] #与 MPPI 一致，约0.75s从静止加速到1.5m/s
+    max_decel: [-2.5, -2.5, -2.5] #与 MPPI 制动一致，折返更利落
     odom_topic: "/Odometry"
     odom_duration: 0.1
