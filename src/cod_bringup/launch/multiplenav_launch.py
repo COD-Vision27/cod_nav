@@ -3,6 +3,7 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     GroupAction,
+    ExecuteProcess,
     IncludeLaunchDescription,
     TimerAction,
 )
@@ -140,14 +141,17 @@ def generate_launch_description():
             # Node(
             #     package='terrain_analyzer',
             #     executable='terrain_analyzer_node',
-            #     name='terrain_analyzer',
+            #     name='terrain_analyzer_node',
             #     output='screen',
             #     parameters=[
             #         os.path.join(get_package_share_directory('terrain_analyzer'),
             #             'config',
             #             'terrain_analyzer.yaml'
             #         ),
-            #         {'use_sim_time': use_sim_time}
+            #         {
+            #             'use_sim_time': use_sim_time,
+            #             'pointcloud_topic': '/livox/lidar_filtered',
+            #         }
             #     ],
             # ),
             Node(
@@ -156,6 +160,7 @@ def generate_launch_description():
                 output="screen",
                 parameters=[{
                     "use_sim_time": use_sim_time,
+                    "output_cmd_vel_topic": LaunchConfiguration("chassis_topic"),
                     "linear_speed_filter_alpha": 0.45,
                     "max_steer_rate": 6.283185307179586,
                     "nav_heading_offset": 1.5707963267948966,
@@ -163,6 +168,7 @@ def generate_launch_description():
             ),
             Node(
                 package="cod_serial_ul26",
+                condition=IfCondition(LaunchConfiguration('drive')),
                 executable="cod_serial",
                 output="screen",
                 parameters=[{"use_sim_time": use_sim_time}],
@@ -188,6 +194,7 @@ def generate_launch_description():
             ),
             Node(
                 package='rviz2',
+                condition=IfCondition(LaunchConfiguration('use_rviz')),
                 executable='rviz2',
                 arguments=['-d',rviz_config_file],
                 output='screen',
@@ -195,12 +202,21 @@ def generate_launch_description():
             IncludeLaunchDescription(
                    PythonLaunchDescriptionSource(
                    os.path.join(get_package_share_directory('cod_bringup'), 'launch', 'auto_save_map.launch.py')
-            )
+            ), condition=IfCondition(LaunchConfiguration('drive'))
           )
         ]
     )
 
+    # Only the managed service requests desktop visualization topics.
+    visualizers = []
+    if os.environ.get('SENTRY_VIEW'):
+        visualizers.append(ExecuteProcess(cmd=['python3', os.environ['SENTRY_VIEW']]))
+
     return LaunchDescription([
+        *visualizers,
+        DeclareLaunchArgument('chassis_topic', default_value='aft_cmd_vel'),
+        DeclareLaunchArgument('drive', default_value='true'),
+        DeclareLaunchArgument('use_rviz', default_value='true'),
         declare_use_sim_time,
         declare_slam_params_file,
         declare_nav2_params_file,

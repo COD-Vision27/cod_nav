@@ -1,7 +1,7 @@
 // goal_approach_controller.cpp
 // Nav2控制器wrapper：在接近目标时限制线速度，防止高速冲过目标点
-// 原理：内部控制器（如MPPI）决定速度大小，本wrapper沿路径弧长选择前方
-//       前瞻点决定平移方向，并在接近真实终点时按连续制动曲线限速。
+// 原理：路径畅通时本wrapper沿路径弧长选择前瞻点并做终点制动；检测到路径
+//       前方有障碍时交还内部控制器（MPPI）进行绕障，避免覆盖其避障方向。
 
 #include <algorithm>
 #include <cmath>
@@ -315,7 +315,6 @@ public:
 
     bool path_clear = false;
     bool has_obstacle = false;
-    constexpr double kObstacleStopBuffer = 0.10;
     double obstacle_clearance = std::numeric_limits<double>::infinity();
     const double scan_distance = std::max(
       use_clear_path_speed_ ? path_lookahead_distance_ : 0.0,
@@ -378,6 +377,17 @@ public:
       }
     }
 
+    // 路径前方一旦检测到障碍，就完整交还MPPI。
+    // wrapper沿原路径选择前瞻点，会覆盖MPPI提前选出的绕障方向；如果等到障碍
+    // 进入 path_lookahead_distance 才交还，2m/s下只剩约0.6s，避障明显偏晚。
+    if (has_obstacle && goal_distance > goal_tolerance_) {
+      RCLCPP_INFO_THROTTLE(
+        logger_, *node_clock_, 1000,
+        "Obstacle %.2f m ahead: handing steering to inner controller for detour",
+        obstacle_clearance);
+      return cmd;
+    }
+
     double target_speed = speed;
     bool has_speed_target = false;
     if (goal_distance < approach_distance_) {
@@ -396,17 +406,14 @@ public:
     }
     if (has_obstacle) {
       has_speed_target = true;
-      if (obstacle_clearance <= kObstacleStopBuffer) {
-        target_speed = 0.0;
-      } else {
-        const double obstacle_remaining = std::max(
-          0.0, obstacle_clearance - kObstacleStopBuffer -
-          std::max(0.0, braking_margin_));
-        const double obstacle_speed = std::sqrt(
+      const double obstacle_remaining = std::max(
+        0.0, obstacle_clearance - std::max(0.0, braking_margin_));
+      const double obstacle_speed = std::max(
+        std::max(end_velocity_, 0.2),
+        std::sqrt(
           end_velocity_ * end_velocity_ +
-          2.0 * std::max(0.0, approach_deceleration_) * obstacle_remaining);
-        target_speed = std::min(target_speed, obstacle_speed);
-      }
+          2.0 * std::max(0.0, approach_deceleration_) * obstacle_remaining));
+      target_speed = std::min(target_speed, obstacle_speed);
     }
     if (has_speed_target) {
       if (use_clear_path_speed_ && path_clear) {
@@ -441,6 +448,7 @@ public:
         std::hypot(lookahead_pose.pose.position.x, lookahead_pose.pose.position.y),
         std::atan2(direction_dy, direction_dx) * 180.0 / M_PI,
         speed, target_speed, path_clear ? "true" : "false");
+
       cmd.twist.linear.x = speed * direction_dx / direction_length;
       cmd.twist.linear.y = speed * direction_dy / direction_length;
       cmd.twist.angular.z = 0.0;

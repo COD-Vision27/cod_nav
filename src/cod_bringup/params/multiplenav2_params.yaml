@@ -41,7 +41,7 @@ controller_server:
       use_clear_path_speed: true #路径前方无障碍时使用连续速度曲线，避免MPPI起步爬行或速度忽高忽低
       path_clear_cost_threshold: 200 #路径采样点代价超过该值时回退到MPPI速度控制
       obstacle_lookahead_distance: 4.0 #向前扫描4m，必要时越过目标点检测墙体并提前限速
-      path_lookahead_distance: 0.8
+      path_lookahead_distance: 1.2
       transform_tolerance: 0.5
       time_steps: 60  #预测时域1.2s，降低计算负载以稳定保持50Hz控制频率
       model_dt: 0.02  #与50Hz控制周期一致
@@ -95,8 +95,8 @@ controller_server:
       ObstaclesCritic: #开启提供额外的障碍物排斥力
         enabled: true
         cost_power: 1
-        repulsion_weight: 1.5 #排斥权重
-        critical_weight: 20.0 #近距离障碍物惩罚
+        repulsion_weight: 4.0 #排斥权重
+        critical_weight: 40.0 #近距离障碍物惩罚
         consider_footprint: false #用圆形近似，omni机器人更高效
         collision_cost: 10000.0
         collision_margin_distance: 0.25 #碰撞边界余量
@@ -105,7 +105,7 @@ controller_server:
       CostCritic: #通过 costmap 梯度引导避障
         enabled: true
         cost_power: 1
-        cost_weight: 3.8 #适当降低，配合修正后的 inflation 梯度
+        cost_weight: 5.0 #适当降低，配合修正后的 inflation 梯度
         critical_cost: 253.0 #关键修正！只有 inscribed/lethal 才触发碰撞惩罚，不再把整个膨胀区都当碰撞
         consider_footprint: true
         collision_cost: 1000000.0
@@ -115,14 +115,14 @@ controller_server:
       PathFollowCritic: #必须开启，这是防止乱跑的核心
         enabled: true
         cost_power: 1
-        cost_weight: 15.0
+        cost_weight: 10.0
         offset_from_furthest: 5 #关注路径前方更远的点
         threshold_to_consider: 2.4 #缩小关闭距离，让路径跟随一直引导到接近目标，防止圆周运动
 
       PathAlignCritic: #让轨迹方向与路径对齐，高速下更平滑
         enabled: true
         cost_power: 1
-        cost_weight: 15.0
+        cost_weight: 8.0
         max_path_occupancy_ratio: 0.05
         trajectory_point_step: 4
         threshold_to_consider: 2.4 #与PathFollowCritic同步，在接近目标前持续提供方向引导
@@ -141,14 +141,14 @@ local_costmap:
       width: 10 
       height: 10
       resolution: 0.05
-      robot_radius: 0.31
+      robot_radius: 0.48
       # cod27 车体碰撞盒；footprint 同时用于清除自车点
       footprint: "[ [0.28, 0.26], [0.28, -0.32], [-0.28, -0.32], [-0.28, 0.26] ]"
-      plugins: ["stvl_voxel_layer","inflation_layer"]
+      plugins: ["stvl_voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0 #关键修正！原0.3衰减太慢，整个膨胀区代价都极高，MPPI没有梯度可用。5.0让代价快速衰减，形成清晰的"远离障碍物"梯度
-        inflation_radius: 0.55 #加大膨胀半径，高速下需要更早看到障碍物
+        inflation_radius: 0.45 #缩小膨胀区，保留约0.19m车体余量
       # terrain_layer:
       #   plugin: "terrain_costmap_layer::TerrainLayer"
       #   enabled: true
@@ -174,7 +174,8 @@ local_costmap:
         observation_sources: livox_source realsense_source
         livox_source:
           data_type: PointCloud2
-          topic:  /livox/lidar_filtered
+         # topic: /terrain_filtered_points
+          topic: /livox/lidar_filtered
           transport_type: "raw"        #default raw -No compression-, Options: zlib, draco, zstd
           marking: true
           clearing: true
@@ -230,7 +231,7 @@ global_costmap:
       robot_base_frame: base_link_fake
       rolling_window: true
       use_sim_time: False
-      robot_radius: 0.31
+      robot_radius: 0.48
       # cod27 车体碰撞盒；footprint 同时用于清除自车点
       footprint: "[ [0.28, 0.26], [0.28, -0.32], [-0.28, -0.32], [-0.28, 0.26] ]"
       resolution: 0.04
@@ -238,8 +239,8 @@ global_costmap:
       plugins: ["stvl_voxel_layer","inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 15.0 #与local_costmap一致
-        inflation_radius: 0.55
+        cost_scaling_factor: 5.0 #与local_costmap一致
+        inflation_radius: 0.45
       stvl_voxel_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
         enabled: true
@@ -261,7 +262,8 @@ global_costmap:
         observation_sources: livox_source realsense_source
         livox_source:
           data_type: PointCloud2
-          topic:  /livox/lidar_filtered
+          #topic: /terrain_filtered_points
+          topic: /livox/lidar_filtered
           transport_type: "raw"        #default raw -No compression-, Options: zlib, draco, zstd
           marking: true
           clearing: true
@@ -327,14 +329,14 @@ planner_server:
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_smac_planner::SmacPlanner2D"
-      tolerance: 0.5                      # 如果无法到达精确位置的规划容差，单位：米
+      tolerance: 0.05                     # 收紧终点容差，避免重规划时路径终点横向跳动
       allow_unknown: true                 # 允许在未知空间中行驶
       downsample_costmap: false           # 是否对地图进行下采样
       downsampling_factor: 1              # 代价地图层分辨率的倍数 (e.g. 2 on a 5cm costmap would be 10cm)
       max_iterations: 1000000             # 搜索的最大总迭代次数（如果无法到达），设置为-1以禁用
       max_on_approach_iterations: 1000    # 一旦在容差范围内，尝试到达目标的最大迭代次数
       max_planning_time: 4.5              # 规划、平滑和上采样的最大时间（秒）。将根据规划后的剩余时间缩放最大平滑和上采样时间。
-      cost_travel_multiplier: 4.0         # For 2D: 应用于搜索的代价乘数，以避开高代价区域。较大的值将更精确地放置在通道的中心（如果存在非“FREE”代价势场），但计算时间稍长。为了优化速度，1.0是合理的值。合理的折衷值是2.0。0.0的值有效地禁用避开障碍物的功能，像一个简单的二进制搜索A*。
+      cost_travel_multiplier: 0.0         # 直行场景按最短路径规划，避免把直线目标拉向通道中心产生横移
       motion_model_for_search: "DUBIN"    # For Hybrid Dubin, Redds-Shepp
       angle_quantization_bins: 72         # For Hybrid nodes: 搜索的角度桶数，对于2D节点必须为1（无角度搜索）
       analytic_expansion_ratio: 3.5       # For Hybrid/Lattice nodes: 在搜索过程中尝试解析扩展的比例，用于最终接近。
